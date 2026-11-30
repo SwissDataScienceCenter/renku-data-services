@@ -126,7 +126,7 @@ from renku_data_services.resource_usage.db import ResourceRequestsRepo
 from renku_data_services.session.config import BuildsConfig
 from renku_data_services.session.db import SessionRepository
 from renku_data_services.session.models import BuildParameters, Environment, FrontendVariant, SessionLauncher
-from renku_data_services.storage.db import ProjectStorageRepository, ProjectStorageV2Repository
+from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.users.db import UserRepo
 from renku_data_services.utils.core import get_effective_quota
 
@@ -1017,7 +1017,6 @@ async def start_session(
     data_connector_secret_repo: DataConnectorSecretRepository,
     project_repo: ProjectRepository,
     project_session_secret_repo: ProjectSessionSecretRepository,
-    # project_storage_repo: ProjectStorageRepository,
     project_storage_v2_repo: ProjectStorageV2Repository,
     rp_repo: ResourcePoolRepository,
     session_repo: SessionRepository,
@@ -1427,7 +1426,7 @@ async def patch_session(
     internal_token_mint: RenkuSelfTokenMint,
     resource_usage_service: ResourceUsageService,
     resource_requests_repo: ResourceRequestsRepo,
-    project_storage_repo: ProjectStorageRepository,
+    project_storage_v2_repo: ProjectStorageV2Repository,
     authz: Authz,
     ssh_proxy_config: SshProxyConfig,
 ) -> AmaltheaSessionV1Alpha1:

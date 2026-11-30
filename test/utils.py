@@ -89,7 +89,7 @@ from renku_data_services.secrets.db import LowLevelUserSecretsRepo, UserSecretsR
 from renku_data_services.session.constants import BUILD_RUN_GVK, TASK_RUN_GVK
 from renku_data_services.session.db import SessionRepository
 from renku_data_services.session.k8s_client import ShipwrightClient
-from renku_data_services.storage.db import ProjectStorageRepository, ProjectStorageV2Repository
+from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.storage.rclone import RCloneValidator
 from renku_data_services.users import models as user_preferences_models
 from renku_data_services.users.db import SSHKeyRepository, UserPreferencesRepository
@@ -353,13 +353,6 @@ class TestDependencyManager(DependencyManager):
             secret_service_public_key=config.secrets.public_key,
             authz=authz,
         )
-        project_storage_repo = ProjectStorageRepository(
-            session_maker=config.db.async_session_maker,
-            authz=authz,
-            project_repo=project_repo,
-            group_repo=group_repo,
-            project_storage_config=config.project_storage_config,
-        )
         search_reprovisioning = SearchReprovision(
             search_updates_repo=search_updates_repo,
             reprovisioning_repo=reprovisioning_repo,
@@ -488,7 +481,6 @@ class TestDependencyManager(DependencyManager):
             secret_client=secret_client,
             internal_token_mint=internal_token_mint,
             internal_scope_verifier=internal_scope_verifier,
-            project_storage_repo=project_storage_repo,
             storage_flavor_repo=storage_flavor_repo,
             storage_quota_repo=storage_quota_repo,
             project_storage_v2_repo=project_storage_v2_repo,

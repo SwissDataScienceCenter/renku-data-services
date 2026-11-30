@@ -231,7 +231,6 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         oauth_client_factory=dm.oauth_http_client_factory,
         project_repo=dm.project_repo,
         project_session_secret_repo=dm.project_session_secret_repo,
-        project_storage_repo=dm.project_storage_repo,
         project_storage_v2_repo=dm.project_storage_v2_repo,
         rp_repo=dm.rp_repo,
         session_repo=dm.session_repo,
