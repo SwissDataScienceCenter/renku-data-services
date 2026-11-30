@@ -512,7 +512,7 @@ class ProjectStorageV2Repository:
         storage = await self.get_project_storage_or_none(session=session, user=user, storage_id=storage_id)
         if storage is None:
             raise errors.MissingResourceError(
-                message=f"Project storage '{str(storage_id)}' does not exist or you do not have access to it."
+                message=f"Project storage with ID '{str(storage_id)}' does not exist or you do not have access to it."
             )
         return storage
 
@@ -538,7 +538,7 @@ class ProjectStorageV2Repository:
         project_orm = self._get_project_orm_or_none(session=session, user=user, project_id=project_id)
         if project_orm is None:
             raise errors.MissingResourceError(
-                message=f"Project with id '{project_id}' does not exist or you do not have access to it."
+                message=f"Project with ID '{project_id}' does not exist or you do not have access to it."
             )
 
         authorized = await self.authz.has_permission(user, ResourceType.project, project_id, Scope.DELETE)
@@ -616,7 +616,7 @@ class ProjectStorageV2Repository:
         storage_orm = await self._get_project_storage_or_none_orm(session=session, user=user, storage_id=storage_id)
         if storage_orm is None:
             raise errors.MissingResourceError(
-                message=f"Project storage '{str(storage_id)}' does not exist or you do not have access to it."
+                message=f"Project storage with ID '{str(storage_id)}' does not exist or you do not have access to it."
             )
         authorized = await self.authz.has_permission(user, ResourceType.project, storage_orm.project_id, Scope.DELETE)
         if not authorized:
