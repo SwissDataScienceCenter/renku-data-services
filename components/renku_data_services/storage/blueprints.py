@@ -16,7 +16,7 @@ from renku_data_services.base_api.auth import (
     only_authenticated,
 )
 from renku_data_services.base_api.blueprint import BlueprintFactoryResponse, CustomBlueprint
-from renku_data_services.base_api.etag import if_match_required
+from renku_data_services.base_api.etag import extract_if_none_match, if_match_required
 from renku_data_services.base_api.misc import validate_query
 from renku_data_services.base_models.validation import validated_json
 from renku_data_services.notebooks.data_sources import DataSourceRepository
@@ -140,6 +140,23 @@ class ProjectStorageV2BP(CustomBlueprint):
             return validated_json(apispec.ProjectStorage, storage, status=201)
 
         return "/storages", ["POST"], _post
+
+    def get_one(self) -> BlueprintFactoryResponse:
+        """Get a project storage."""
+
+        @authenticate(self.authenticator)
+        @extract_if_none_match
+        async def _get_one(_: Request, user: base_models.APIUser, storage_id: ULID, etag: str | None) -> HTTPResponse:
+            async with self.session_maker() as session, session.begin():
+                storage = await self.project_storage_v2_repo.get_project_storage(
+                    session=session, user=user, storage_id=storage_id
+                )
+            if storage.etag == etag:
+                return HTTPResponse(status=304)
+            headers = {"ETag": storage.etag}
+            return validated_json(apispec.ProjectStorage, storage, headers=headers)
+
+        return "/storages/<storage_id:ulid>", ["GET"], _get_one
 
     def patch(self) -> BlueprintFactoryResponse:
         """Update a project storage."""

@@ -123,7 +123,7 @@ async def test_get_storage_quota(
     assert res.status_code == 200, res.text
     assert res.json is not None
     result = res.json
-    assert isinstance(result.get("id"), str) and result.get("id") != ""
+    assert result.get("id") == sq_id
     assert result.get("resource_pool_id") == rp_id
     assert result.get("storage_flavor_id") == sf_id
     assert result.get("storage_flavor_display_name") == sf["display_name"]
@@ -204,8 +204,9 @@ async def test_patch_storage_quota(
 ) -> None:
     sq = await create_storage_quota()
     sq_id = sq["id"]
+    etag = sq["etag"]
 
-    headers = merge_headers(admin_headers, {"If-Match": sq["etag"]})
+    headers = merge_headers(admin_headers, {"If-Match": etag})
     payload = {"total_size": 128}
     _, res = await sanic_client.patch(f"/api/data/storage_quotas/{sq_id}", headers=headers, json=payload)
 
@@ -214,6 +215,8 @@ async def test_patch_storage_quota(
     result = res.json
     assert result.get("total_size") == 128
     assert result.get("max_size") == 16
+    assert isinstance(result.get("etag"), str) and result.get("etag") != ""
+    assert result.get("etag") != etag
 
 
 @pytest.mark.asyncio

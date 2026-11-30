@@ -498,6 +498,24 @@ class ProjectStorageV2Repository:
             stmt = stmt.where(schemas.ProjectStorageV2ORM.storage_quota_id == storage_quota_id)
         return await session.stream_scalars(stmt)
 
+    async def get_project_storage_or_none(
+        self, session: AsyncSession, user: base_models.APIUser, storage_id: ULID
+    ) -> models.ProjectStorageV2 | None:
+        """Get a project storage from the database."""
+        storage_orm = await self._get_project_storage_or_none_orm(session=session, user=user, storage_id=storage_id)
+        return storage_orm.dump() if storage_orm is not None else None
+
+    async def get_project_storage(
+        self, session: AsyncSession, user: base_models.APIUser, storage_id: ULID
+    ) -> models.ProjectStorageV2:
+        """Get a project storage from the database."""
+        storage = await self.get_project_storage_or_none(session=session, user=user, storage_id=storage_id)
+        if storage is None:
+            raise errors.MissingResourceError(
+                message=f"Project storage '{str(storage_id)}' does not exist or you do not have access to it."
+            )
+        return storage
+
     async def _get_project_storage_or_none_orm(
         self, session: AsyncSession, user: base_models.APIUser, storage_id: ULID
     ) -> schemas.ProjectStorageV2ORM | None:

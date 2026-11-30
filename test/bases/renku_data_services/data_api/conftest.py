@@ -873,7 +873,9 @@ def create_project_storage(
 ):
     """Fixture for creating a new project storage."""
 
-    async def create_project_storage_helper(**kwargs: dict[str, Any]) -> dict[str, Any]:
+    async def create_project_storage_helper(
+        headers: dict[str, str] | None = None, **kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
         payload = {"requested_size": 16, "mount_path": "store"}
         payload.update(kwargs.copy())
         if payload.get("project_id") is None:
@@ -888,7 +890,8 @@ def create_project_storage(
             )
             sq = await create_storage_quota(resource_pool_id=rp["id"])
             payload["storage_quota_id"] = sq["id"]
-        _, res = await sanic_client.post("/api/data/storages", headers=user_headers, json=payload)
+        headers = headers if headers is not None else user_headers
+        _, res = await sanic_client.post("/api/data/storages", headers=headers, json=payload)
         assert res.status_code == 201, res.text
         return res.json
 
