@@ -127,7 +127,6 @@ from renku_data_services.session.config import BuildsConfig
 from renku_data_services.session.db import SessionRepository
 from renku_data_services.session.models import BuildParameters, Environment, FrontendVariant, SessionLauncher
 from renku_data_services.storage.db import ProjectStorageRepository, ProjectStorageV2Repository
-from renku_data_services.storage.project_storage_k8s import ProjectStorageK8s
 from renku_data_services.users.db import UserRepo
 from renku_data_services.utils.core import get_effective_quota
 
@@ -189,47 +188,6 @@ async def get_extra_containers(
     if git_proxy_container:
         conts.append(ExtraContainer.model_validate(sanitizer(git_proxy_container)))
     return SessionExtraResources(containers=conts)
-
-
-async def get_project_storage(
-    user: APIUser,
-    project_storage_k8s: ProjectStorageK8s,
-    project_storage_repo: ProjectStorageRepository,
-    project_id: ULID,
-    storage_mount: PurePosixPath,
-    cluster: ClusterConnection,
-    authz: Authz,
-) -> SessionExtraResources:
-    """If applicable, fetch the project storage and return it as SessionExtras."""
-    project_storage = await project_storage_repo.get_storage_to(user, project_id)
-    if not project_storage:
-        logger.debug(f"Project {project_id} has no project storage.")
-        return SessionExtraResources()
-
-    pvc = await project_storage_k8s.get_or_create_volume(project_storage, cluster)
-
-    logger.debug(f"Configuring project storage for {project_id}: {project_storage}")
-    mount_path = project_storage.mount_path
-    if not mount_path.is_absolute():
-        mount_path = storage_mount / mount_path
-
-    mount_name = f"ps-{project_id}-0".lower()
-    can_write = await authz.has_permission(user, ResourceType.project, project_id, Scope.WRITE)
-    return SessionExtraResources(
-        volume_mounts=[
-            ExtraVolumeMount(
-                mountPath=mount_path.as_posix(),
-                name=mount_name,
-                readOnly=not can_write,
-            )
-        ],
-        volumes=[
-            ExtraVolume(
-                name=mount_name,
-                persistentVolumeClaim=PersistentVolumeClaim(claimName=pvc.name),
-            )
-        ],
-    )
 
 
 async def get_project_storage_v2(

@@ -101,7 +101,6 @@ class NotebooksNewBP(CustomBlueprint):
                 data_connector_repo=self.data_connector_repo,
                 project_repo=self.project_repo,
                 project_session_secret_repo=self.project_session_secret_repo,
-                # project_storage_repo=self.project_storage_repo,
                 project_storage_v2_repo=self.project_storage_v2_repo,
                 rp_repo=self.rp_repo,
                 session_repo=self.session_repo,
