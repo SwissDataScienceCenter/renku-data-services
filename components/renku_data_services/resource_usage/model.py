@@ -392,7 +392,7 @@ class ResourceDataFacade:
 class Credit:
     """A normalized number for counting usage and balances on resources."""
 
-    value: int
+    value: float
 
     def __add__(self, other: Credit) -> Credit:
         if self.is_unlimited() or other.is_unlimited():
@@ -413,7 +413,7 @@ class Credit:
             raise ValueError("Cannot multiply credits by a negative number")
         if self.is_unlimited():
             return self.unlimited()
-        return Credit(round(self.value * f))
+        return Credit(self.value * f)
 
     def __str__(self) -> str:
         return str(self.value)
@@ -449,12 +449,12 @@ class Credit:
     @classmethod
     def from_int(cls, n: int) -> Credit:
         """Create new credit from the given number."""
-        return Credit(value=n)
+        return Credit(value=n * 1.0)
 
     @classmethod
     def from_float(cls, f: float) -> Credit:
         """Create new credit from the given number."""
-        return Credit(value=round(f))
+        return Credit(value=f)
 
     @classmethod
     def zero(cls) -> Credit:

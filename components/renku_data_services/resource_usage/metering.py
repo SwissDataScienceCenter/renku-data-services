@@ -213,8 +213,6 @@ _entitlement_query_response_adapter: TypeAdapter[EntitlementQueryResponse] = Typ
 class MeteredEntitlementValue(BaseModel):
     """Value of a metered OpenMeter entitlement."""
 
-    hasAccess: bool
-    """Whether the subject has access to the feature. Shared accross all entitlement types."""
     balance: float
     """Metered entitlements are built around a balance calculation where feature usage is deducted
     from the issued grants. Balance represents the remaining balance of the entitlement,
@@ -230,13 +228,17 @@ class MeteredEntitlementValue(BaseModel):
     grantBalances: dict[str, float] | None = None
     """The closing balance of each active grant at query time.
     The key is the grant ID and the value is the remaining balance."""
+    hasAccess: bool = False
+    """Whether the subject has access to the feature. Shared accross all entitlement types.
+    If the entitlement is exhausted then hasAccess may be just dropped - since it is false."""
 
 
 class NonMeteredEntitlementValue(BaseModel):
     """Value of a boolean or static OpenMeter entitlement."""
 
-    hasAccess: bool
-    """Whether the subject has access to the feature. Shared accross all entitlement types."""
+    hasAccess: bool = False
+    """Whether the subject has access to the feature. Shared accross all entitlement types.
+    If the entitlement is exhausted then hasAccess may be just dropped - since it is false."""
     config: str | None = None
     """Only available for static entitlements. The JSON parsable config of the entitlement."""
 
