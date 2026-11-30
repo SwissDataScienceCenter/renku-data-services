@@ -211,6 +211,27 @@ class ProjectStoragePost(BaseAPISpec):
     mount_path: str
 
 
+class ProjectStorageAdminPatchV2(BaseAPISpec):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    project_id: str | None = Field(
+        None,
+        description="ULID identifier",
+        max_length=26,
+        min_length=26,
+        pattern="^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+    )
+    storage_quota_id: str | None = Field(
+        None,
+        description="ULID identifier",
+        max_length=26,
+        min_length=26,
+        pattern="^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+    )
+    k8s_pvc_name: str | None = None
+
+
 class ProjectStoragesGetQuery(BaseAPISpec):
     model_config = ConfigDict(
         extra="forbid",
