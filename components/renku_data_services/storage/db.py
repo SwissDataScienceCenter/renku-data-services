@@ -203,7 +203,7 @@ class ProjectStorageV2Repository:
         user: base_models.APIUser,
         storage_id: ULID,
         expected_cluster_id: ClusterId,
-    ) -> tuple[models.ProjectStorageV2, K8sPersistentVolumeClaimV2]:
+    ) -> models.ProjectStorageV2:
         """Get or create the Persistent Volume Claim backing a project storage.
 
         The expected_cluster_id attribute must correspond to the same cluster where the PVC will be used.
@@ -246,14 +246,12 @@ class ProjectStorageV2Repository:
             # Update the storage attributes from k8s
             async with self._with_locked_project_storage(session=session, storage_orm=storage_orm) as locked_orm:
                 locked_orm.k8s_pvc_status = pvc.get_status()
-                # _actual_size = pvc.get_actual_size()
-                # ? Mhm do we need to parse the size?
+                locked_orm.actual_size = pvc.get_actual_size()
                 await session.flush()
                 await session.refresh(locked_orm)
-                return locked_orm.dump(), pvc
+                return locked_orm.dump()
 
         # Create the PVC
-        # TODO: handle create_persistent_volume_claim_v2() failure: the PVC may already exist
         async with self._with_locked_project_storage(session=session, storage_orm=storage_orm) as locked_orm:
             k8s_pvc_name = f"{constants.PROJECT_STORAGE_V2_PVC_PREFIX}-{str(locked_orm.id).lower()}"
             new_pvc = K8sPersistentVolumeClaimV2.new(
@@ -274,11 +272,10 @@ class ProjectStorageV2Repository:
             pvc = await k8s_client.create_persistent_volume_claim_v2(new_pvc)
             locked_orm.k8s_pvc_name = k8s_pvc_name
             locked_orm.k8s_pvc_status = pvc.get_status()
-            # _actual_size = pvc.get_actual_size()
-            # ? Mhm do we need to parse the size?
+            locked_orm.actual_size = pvc.get_actual_size()
             await session.flush()
             await session.refresh(locked_orm)
-            return locked_orm.dump(), pvc
+            return locked_orm.dump()
 
     @asynccontextmanager
     async def _with_locked_project_storage(
@@ -312,8 +309,17 @@ class ProjectStorageV2Repository:
         user: base_models.APIUser,
         project_id: ULID,
         expected_cluster_id: ClusterId,
-    ) -> tuple[models.ProjectStorageV2, K8sPersistentVolumeClaimV2] | None:
-        """Handle project storage for sessions."""
+    ) -> models.ProjectStorageV2 | None:
+        """Handle project storage for a session.
+
+        If project storage exists for the given project_id, then ensure
+        that a Persistent Volume Claim exists in Kubernetes and return updated project storage.
+        The session will run in the cluster identified by expected_cluster_id:
+        this method will raise an error if the project storage exists in a
+        different Kubernetes cluster.
+
+        If there is no project storage, return None.
+        """
         async with self.session_maker() as session, session.begin():
             storage = await self.get_project_storage_from_project_id_or_none(
                 session=session,
@@ -322,14 +328,14 @@ class ProjectStorageV2Repository:
             )
             if storage is None:
                 return None
-            pvc = await self.get_or_create_backing_pvc(
+            storage_with_pvc = await self.get_or_create_backing_pvc(
                 k8s_client=k8s_client,
                 session=session,
                 user=user,
                 storage_id=storage.id,
                 expected_cluster_id=expected_cluster_id,
             )
-            return pvc
+            return storage_with_pvc
 
     async def update_project_storage(
         self,
