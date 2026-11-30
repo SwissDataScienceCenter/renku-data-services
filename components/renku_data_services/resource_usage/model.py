@@ -470,6 +470,15 @@ class Credit:
         """Return true if this is an unlimited value."""
         return self.value < 0
 
+    def to_int(self) -> int:
+        """Return the value as an integer, for credits that must be whole (e.g. costs and user limits).
+
+        Raises a ValueError if the value has a fractional part, rather than silently truncating it.
+        """
+        if not self.value.is_integer():
+            raise ValueError(f"Expected a whole number of credits, got {self.value}")
+        return int(self.value)
+
 
 @dataclass(frozen=True)
 class ResourceUsage:

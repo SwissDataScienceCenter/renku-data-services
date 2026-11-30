@@ -168,7 +168,7 @@ async def test_query_compute_usage_nonexisting_user(client: OpenMeterClient) -> 
 async def test_query_compute_usage_existing_user(client: OpenMeterClient, fake_openmeter: FakeOpenMeter) -> None:
     """Test querying compute usage for an existing user."""
     result = await client.get_usage(resource_pool_id=1, user_id=EXISTING_USER_ID, start_date=None, end_date=None)
-    assert result.value == 12
+    assert result.value == 12.5
 
     request = fake_openmeter.requests[-1]
     assert request.headers["Authorization"] == "Bearer test-token"
@@ -212,7 +212,7 @@ async def test_get_usage_of_week(
 ) -> None:
     """The weekly usage is queried from Monday 00:00 UTC up to the current time, including today."""
     result = await client.get_usage_of_week(resource_pool_id=1, user_id=EXISTING_USER_ID, current_time=current_time)
-    assert result.value == Credit.from_int(12)
+    assert result.value == Credit.from_float(12.5)
     body = fake_openmeter.meter_query_bodies()[-1]
     assert datetime.fromisoformat(body["from"]) == expected_start
     assert datetime.fromisoformat(body["to"]) == current_time
@@ -365,7 +365,7 @@ async def test_service_get_usage_with_limits(service: ResourceUsageService) -> N
     assert result is not None
     assert result.total_usage.value == 20
     assert result.user_usage is not None
-    assert result.user_usage.value == 12
+    assert result.user_usage.value == 12.5
     assert result.pool_limits.total_limit == CreditBalance(Credit.from_int(100), PERIOD_TO)
     assert result.pool_limits.user_limit.value.is_unlimited() is True
     assert result.pool_limits.user_limit.expiry == next_week_start()

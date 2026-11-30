@@ -113,7 +113,7 @@ class ResourceUsageBP(CustomBlueprint):
                 return validated_json(
                     apispec.ResourceClassCost,
                     apispec.ResourceClassCost(
-                        resource_pool_id=resource_pool_id, resource_class_id=class_id, cost=result.cost.value
+                        resource_pool_id=resource_pool_id, resource_class_id=class_id, cost=result.cost.to_int()
                     ),
                 )
             else:
@@ -177,6 +177,6 @@ def _pool_limits_to_apispec(limits: ResourcePoolLimits) -> apispec.ResourcePoolL
         pool_id=limits.pool_id,
         total_limit=limits.total_limit.value.value,
         total_limit_expiry=limits.total_limit.expiry,
-        user_limit=limits.user_limit.value.value,
+        user_limit=limits.user_limit.value.to_int(),
         user_limit_expiry=limits.user_limit.expiry,
     )
