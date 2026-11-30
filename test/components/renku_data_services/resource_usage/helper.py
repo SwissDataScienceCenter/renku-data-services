@@ -130,10 +130,10 @@ class FakeMetering:
         self.pool_limits: dict[int, Credit] = {}
         self.period_end = datetime(2100, 1, 1, tzinfo=UTC)
 
-    def add_usage(self, resource_pool_id: int, user_id: str, credits: int) -> None:
+    def add_usage(self, resource_pool_id: int, user_id: str, credits: float) -> None:
         """Record usage of a user in a resource pool."""
         key = (resource_pool_id, user_id)
-        self.usage[key] = self.usage.get(key, Credit.zero()) + Credit.from_int(credits)
+        self.usage[key] = self.usage.get(key, Credit.zero()) + Credit.from_float(credits)
 
     def _pool_usage(self, resource_pool_id: int) -> Credit:
         return sum(

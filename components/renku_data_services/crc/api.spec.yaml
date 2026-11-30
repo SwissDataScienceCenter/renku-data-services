@@ -2404,9 +2404,10 @@ components:
       minimum: 0
       default: null
     CreditsUsed:
-      type: integer
+      type: number
+      format: double
       description: Amount of the resource credits used so far
-      example: 300
+      example: 300.5
       minimum: 0
     Storage:
       type: integer

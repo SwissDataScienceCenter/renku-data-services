@@ -80,19 +80,32 @@ async def test_resource_usage_without_metering(
 
 @pytest.mark.asyncio
 @pytest.mark.xdist_group("sessions")  # Needs to run on the same worker as the rest of the sessions tests
-@pytest.mark.parametrize("user_id,expected_user_usage", [(None, None), ("user-1", 30), ("user-3", 0)])
+@pytest.mark.parametrize(
+    "usage_1,usage_2,total_limit,user_id,expected_user_usage",
+    [
+        (30, 20, 1000, None, None),
+        (30, 20, 1000, "user-1", 30),
+        (30, 20, 1000, "user-3", 0),
+        # The metering service reports fractional credits
+        (30.25, 20.5, 1000.5, None, None),
+        (30.25, 20.5, 1000.5, "user-1", 30.25),
+    ],
+)
 async def test_resource_usage_for_admin(
     sanic_client: SanicASGITestClient,
     admin_headers: dict[str, str],
     cluster: KindCluster,
     fake_metering: FakeMetering,
+    usage_1: float,
+    usage_2: float,
+    total_limit: float,
     user_id: str | None,
-    expected_user_usage: int | None,
+    expected_user_usage: float | None,
 ) -> None:
     rp_id = await create_resource_pool(sanic_client)
-    fake_metering.pool_limits[rp_id] = Credit.from_int(1000)
-    fake_metering.add_usage(rp_id, "user-1", 30)
-    fake_metering.add_usage(rp_id, "user-2", 20)
+    fake_metering.pool_limits[rp_id] = Credit.from_float(total_limit)
+    fake_metering.add_usage(rp_id, "user-1", usage_1)
+    fake_metering.add_usage(rp_id, "user-2", usage_2)
 
     url = f"/api/data/resource_pools/{rp_id}/usage"
     if user_id is not None:
@@ -100,7 +113,7 @@ async def test_resource_usage_for_admin(
     _, res = await sanic_client.get(url, headers=admin_headers)
 
     assert res.status_code == 200, res.text
-    assert res.json["total_usage"] == 50
+    assert res.json["total_usage"] == usage_1 + usage_2
     assert res.json.get("user_usage") == expected_user_usage
     assert res.json["pool_limits"]["pool_id"] == rp_id
-    assert res.json["pool_limits"]["total_limit"] == 1000
+    assert res.json["pool_limits"]["total_limit"] == total_limit

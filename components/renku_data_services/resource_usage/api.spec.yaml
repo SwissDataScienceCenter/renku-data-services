@@ -236,10 +236,12 @@ components:
       additionalProperties: false
       properties:
         total_usage:
-          type: integer
+          type: number
+          format: double
           description: "The total compute usage of the resource pool in the specified period, in credits."
         user_usage:
-          type: integer
+          type: number
+          format: double
           description: "The compute usage of a specific user within the resource pool in the specified period, in credits."
         pool_limits:
           $ref: "#/components/schemas/ResourcePoolLimits"
@@ -299,7 +301,8 @@ components:
         pool_id:
           type: integer
         total_limit:
-          type: integer
+          type: number
+          format: double
           description: |
             The total limit in credits for all users.
             A negative value means unlimited usage, zero means no allowance for this pool

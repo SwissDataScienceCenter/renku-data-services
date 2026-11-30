@@ -2006,16 +2006,18 @@ async def test_resource_pool_visibility_toggle(
 @pytest.mark.asyncio
 @pytest.mark.xdist_group("sessions")
 @pytest.mark.parametrize(
-    "total_limit,user_limit,expected_hours,binding_limit",
+    "total_limit,user_limit,used,expected_hours,binding_limit",
     [
         # The user limit is lower: 200 - 50 used = 150 credits = 3 hours, until next week
-        (1000, 200, 3.0, "user"),
+        (1000, 200, 50, 3.0, "user"),
         # The pool limit is lower: 200 - 50 used = 150 credits = 3 hours, until the pool period ends
-        (200, 1000, 3.0, "pool"),
+        (200, 1000, 50, 3.0, "pool"),
         # A user limit of zero means no allowance
-        (200, 0, 0.0, "user"),
+        (200, 0, 50, 0.0, "user"),
         # A pool limit of zero means no allowance
-        (0, 200, 0.0, "pool"),
+        (0, 200, 50, 0.0, "pool"),
+        # Fractional usage from the metering service: 200 - 12.5 used = 187.5 credits = 3.75 hours
+        (1000, 200, 12.5, 3.75, "user"),
     ],
 )
 async def test_resource_pools_quota_with_partial_usage(
@@ -2029,6 +2031,7 @@ async def test_resource_pools_quota_with_partial_usage(
     fake_metering: FakeMetering,
     total_limit,
     user_limit,
+    used,
     expected_hours,
     binding_limit,
 ) -> None:
@@ -2066,8 +2069,7 @@ async def test_resource_pools_quota_with_partial_usage(
     await repo.set_user_limits(resource_pool_id, Credit.from_int(user_limit))
     fake_metering.pool_limits[resource_pool_id] = Credit.from_int(total_limit)
 
-    # The user has used 50 credits (1 hour) this week
-    fake_metering.add_usage(resource_pool_id, regular_user.id, 50)
+    fake_metering.add_usage(resource_pool_id, regular_user.id, used)
 
     _, res = await sanic_client.get("/api/data/resource_pools", headers=user_headers)
     assert res.status_code == 200
@@ -2076,8 +2078,7 @@ async def test_resource_pools_quota_with_partial_usage(
     resource_pool = next((p for p in res.json if p["id"] == resource_pool_id), None)
     assert resource_pool is not None, "Resource pool not found in response"
 
-    # credits_used should be 50 credits that equals to 1 hour
-    assert resource_pool["credits_used"] == 50
+    assert resource_pool["credits_used"] == used
 
     resource_class = resource_pool["classes"][0]
 

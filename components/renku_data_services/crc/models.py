@@ -470,7 +470,7 @@ class ResourcePool:
     remote: RemoteConfigurationFirecrest | RemoteConfigurationRunai | None = None
     cluster: SavedClusterSettings | None = None
     platform: RuntimePlatform
-    credits_used: int | None = None
+    credits_used: float | None = None
     cpu_limit_factor: float | None = None
     """Used to assign cpu limits based on the cpu value in the resource classes in the pool.
     If the value is zero or unset then cpu limits are not set.
