@@ -23,6 +23,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, mapped_column, relationship
 from sqlalchemy.schema import ForeignKey
 from sqlalchemy.sql import expression
+from sqlalchemy.sql.base import _NoneName
 from ulid import ULID
 
 import renku_data_services.base_models as base_models
@@ -284,6 +285,24 @@ class ClusterSshSettingsORM(BaseORM):
     """SSH proxy settings for a remote cluster."""
 
     __tablename__ = "cluster_ssh_settings"
+    __table_args__ = (
+        CheckConstraint("target_port > 0 and target_port < 65535", name="cluster_ssh_settings_target_port_ck"),
+        CheckConstraint(
+            "btrim(public_host_key_fingerprint) <> ''", name="cluster_ssh_settings_public_host_key_fingerprint_ck"
+        ),
+        CheckConstraint(
+            "btrim(public_host_key) <> ''", name="cluster_ssh_settings_public_host_key_ck"
+        ),
+        CheckConstraint(
+            "btrim(public_auth_key_fingerprint) <> ''", name="cluster_ssh_settings_public_auth_key_fingerprint_ck"
+        ),
+        CheckConstraint(
+            "btrim(target_host) <> ''", name="cluster_ssh_settings_target_host_ck"
+        ),
+        CheckConstraint(
+            "btrim(username) <> ''", name="cluster_ssh_settings_username_ck"
+        )
+    )
 
     id: Mapped[ULID] = mapped_column(ForeignKey("clusters.id", ondelete="CASCADE"), primary_key=True, init=False)
     target_host: Mapped[str] = mapped_column(String())
