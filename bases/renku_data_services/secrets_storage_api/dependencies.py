@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from renku_data_services import base_models
 from renku_data_services.authn.dummy import DummyAuthenticator
 from renku_data_services.authn.keycloak import KeycloakAuthenticator
-from renku_data_services.crc.db import ClusterRepository
+from renku_data_services.crc.db import ClusterConfigFinder, ClusterRepository
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.k8s.client_interfaces import SecretClient
 from renku_data_services.k8s.clients import (
     K8sClusterClientsPool,
@@ -53,20 +54,21 @@ class DependencyManager:
         authenticator: base_models.Authenticator
         secret_client: SecretClient
         config = Config.from_env()
-        cluster_repo = ClusterRepository(session_maker=config.db.async_session_maker)
+        cluster_config_finder = ClusterConfigFinder(session_maker=config.db.async_session_maker)
         default_kubeconfig = KubeConfigEnv()
         k8s_db_cache = K8sDbCache(session_maker=config.db.async_session_maker)
         client = K8sClusterClientsPool(
             lambda: get_clusters(
                 kube_conf_root_dir=os.environ.get("K8S_CONFIGS_ROOT", "/secrets/kube_configs"),
                 default_kubeconfig=default_kubeconfig,
-                cluster_repo=cluster_repo,
+                cluster_repo=cluster_config_finder,
                 cache=k8s_db_cache,
                 kinds_to_cache=[AMALTHEA_SESSION_GVK],
             )
         )
         secret_client = K8sSecretClient(client)
-
+        remote_ssh_setup = RemoteClusterSshSetup(client)
+        cluster_repo = ClusterRepository(session_maker=config.db.async_session_maker, remote_ssh_setup=remote_ssh_setup)
         if config.dummy_stores:
             authenticator = DummyAuthenticator()
         else:

@@ -34,13 +34,14 @@ from renku_data_services.connected_services.oauth_http import DefaultOAuthHttpCl
 from renku_data_services.crc import models as crc_models
 from renku_data_services.crc.constants import DEFAULT_RUNTIME_PLATFORM
 from renku_data_services.crc.db import (
+    ClusterConfigFinder,
     ClusterRepository,
     MemberRepository,
     QuotaRepository,
     ResourceFlavorRepository,
     ResourcePoolRepository,
 )
-from renku_data_services.crc.remote_cluster import RemoteClusterSetup
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.data_api.config import Config
 from renku_data_services.data_connectors.db import (
     DataConnectorRepository,
@@ -180,7 +181,7 @@ class DependencyManager:
     data_connector_repo: DataConnectorRepository
     data_connector_secret_repo: DataConnectorSecretRepository
     cluster_repo: ClusterRepository
-    remote_cluster_setup: RemoteClusterSetup
+    remote_cluster_setup: RemoteClusterSshSetup
     data_source_repo: DataSourceRepository
     image_check_repo: ImageCheckRepository
     metrics_repo: MetricsRepository
@@ -270,7 +271,6 @@ class DependencyManager:
 
         config = Config.from_env()
         kc_api: IKeycloakAPI
-        cluster_repo = ClusterRepository(session_maker=config.db.async_session_maker)
 
         oauth_http_client_factory = DefaultOAuthHttpClientFactory(
             config.secrets.encryption_key, config.db.async_session_maker
@@ -303,6 +303,7 @@ class DependencyManager:
 
         k8s_db_cache = K8sDbCache(config.db.async_session_maker)
         default_kubeconfig = KubeConfigEnv()
+        cluster_config_finder = ClusterConfigFinder(config.db.async_session_maker)
         kinds_to_cache = [AMALTHEA_SESSION_GVK, JUPYTER_SESSION_GVK, BUILD_RUN_GVK, TASK_RUN_GVK]
         if config.apps.enabled:
             kinds_to_cache.append(KNATIVE_SERVICE_GVK)
@@ -310,11 +311,13 @@ class DependencyManager:
             lambda: get_clusters(
                 kube_conf_root_dir=config.k8s_config_root,
                 default_kubeconfig=default_kubeconfig,
-                cluster_repo=cluster_repo,
+                cluster_repo=cluster_config_finder,
                 cache=k8s_db_cache,
                 kinds_to_cache=kinds_to_cache,
             ),
         )
+        remote_ssh_setup = RemoteClusterSshSetup(client)
+        cluster_repo = ClusterRepository(config.db.async_session_maker, remote_ssh_setup)
 
         quota_repo = QuotaRepository(K8sResourceQuotaClient(client), K8sPriorityClassClient(client))
         member_repo = MemberRepository(
@@ -333,7 +336,6 @@ class DependencyManager:
         )
         job_client = DepositUploadJobClient(client)
         secret_client = K8sSecretClient(client)
-        remote_cluster_setup = RemoteClusterSetup(cluster_repo, client)
 
         if config.dummy_stores:
             authenticator = DummyAuthenticator()
@@ -373,7 +375,7 @@ class DependencyManager:
                         lambda: get_clusters(
                             kube_conf_root_dir=config.k8s_config_root,
                             default_kubeconfig=default_kubeconfig,
-                            cluster_repo=cluster_repo,
+                            cluster_repo=cluster_config_finder,
                             cache=k8s_db_cache,
                             kinds_to_cache=kinds_to_cache,
                         ),
@@ -399,6 +401,7 @@ class DependencyManager:
             resource_usage_service=resource_usage_service,
             resource_requests_repo=resource_requests_repo,
             member_repo=member_repo,
+            cluster_repository=cluster_repo,
         )
         resource_flavor_repo = ResourceFlavorRepository(
             session_maker=config.db.async_session_maker, quotas_repo=quota_repo
@@ -572,8 +575,8 @@ class DependencyManager:
             platform_repo=platform_repo,
             data_connector_repo=data_connector_repo,
             data_connector_secret_repo=data_connector_secret_repo,
+            remote_cluster_setup=remote_ssh_setup,
             cluster_repo=cluster_repo,
-            remote_cluster_setup=remote_cluster_setup,
             data_source_repo=data_source_repo,
             image_check_repo=image_check_repo,
             metrics_repo=metrics_repo,

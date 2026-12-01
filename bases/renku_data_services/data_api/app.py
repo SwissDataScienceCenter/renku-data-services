@@ -121,7 +121,6 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         name="clusters",
         url_prefix=url_prefix,
         repo=dm.cluster_repo,
-        remote_cluster_setup=dm.remote_cluster_setup,
         authenticator=dm.authenticator,
     )
     storage_schema = StorageSchemaBP(

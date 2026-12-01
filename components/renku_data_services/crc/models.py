@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from enum import StrEnum
 from math import ceil
 from typing import Any, Final, Optional, Protocol, Self
@@ -369,6 +369,20 @@ class SshSettingsPatch:
     username: str | None
     public_host_key: str | None
 
+    def to_create_model(self) -> SshSettings:
+        """Create a model for creating new settings."""
+        missing = [f.name for f in fields(self) if getattr(self, f.name) is None]
+        if missing:
+            raise errors.ValidationError(message=f"Required settings for ssh are missing: {missing}")
+        else:
+            return SshSettings.create(
+                target_host=self.target_host or "",
+                target_port=self.target_port or 0,
+                username=self.username or "",
+                public_host_key=self.public_host_key or "",
+                public_auth_key_fingerprint="",
+            )
+
 
 @dataclass(frozen=True, eq=True, kw_only=True)
 class ClusterPatch:
@@ -428,6 +442,10 @@ class SshSettings:
             public_host_key=self.public_host_key,
         )
 
+    def with_auth_key_fingerprint(self, fp: str) -> Self:
+        """Return a new instance with the ssh auth key fingerprint set."""
+        return replace(self, public_auth_key_fingerprint=fp)
+
 
 @dataclass(frozen=True, eq=True, kw_only=True)
 class ClusterSettings:
@@ -446,15 +464,6 @@ class ClusterSettings:
     service_account_name: str | None = None
     session_ingress_use_default_cluster_tls_cert: bool = False
     ssh_settings: SshSettings | None = None
-
-    def with_auth_key_fingerprint(self, fp: str) -> Self:
-        """Return a new instance with the ssh auth key fingerprint set.
-
-        If no ssh settings are present, the instance is returned unchanged.
-        """
-        if self.ssh_settings is None:
-            return self
-        return replace(self, ssh_settings=replace(self.ssh_settings, public_auth_key_fingerprint=fp))
 
     def to_cluster_patch(self) -> ClusterPatch:
         """Convert to ClusterPatch."""

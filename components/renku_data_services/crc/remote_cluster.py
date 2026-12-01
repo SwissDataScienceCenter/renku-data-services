@@ -1,4 +1,4 @@
-"""Setting up remote clusters."""
+"""Setting up remote clusters for ssh access."""
 
 from typing import Final
 
@@ -9,7 +9,6 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from renku_data_services.app_config import logging
 from renku_data_services.base_models import APIUser
 from renku_data_services.crc import models
-from renku_data_services.crc.db import ClusterRepository
 from renku_data_services.errors import errors
 from renku_data_services.k8s.clients import K8sClusterClientsPool
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
@@ -21,26 +20,21 @@ logger = logging.getLogger(__file__)
 auth_key_secret_name: Final[str] = "renku-ssh-identities"
 
 
-class RemoteClusterSetup:
+class RemoteClusterSshSetup:
     """Registers remote clusters and prepares what is needed to connect to them, such as SSH keys."""
 
-    def __init__(self, repo: ClusterRepository, k8s_client: K8sClusterClientsPool) -> None:
-        self.__repo = repo
+    def __init__(self, k8s_client: K8sClusterClientsPool) -> None:
         self.__k8s_client = k8s_client
 
     async def setup_remote_cluster(
-        self, user: APIUser, model: models.ClusterSettings
-    ) -> tuple[models.ClusterSettings, models.SshKeyPair | None]:
-        """Store a new remote cluster and enable SSH access if it has SSH settings.
+        self, id: ClusterId, model: models.SshSettings
+    ) -> tuple[models.SshSettings, models.SshKeyPair]:
+        """Generate a ssh keypair and store the private part in k8s to the given cluster id.
 
-        Returns the saved cluster and the generated SSH keypair, or
-        None when SSH is not configured.
+        Returns the updated ssh settings and the generated SSH keypair.
         """
 
         logger.debug(f"Setting up remote cluster from settings: {model}")
-        if model.ssh_settings is None:
-            remote_cluster = await self.__repo.insert(user, model)
-            return (remote_cluster, None)
 
         kpair = generate_ssh_keypair("main-renku")
         pfp = fingerprint_ssh_public_key(kpair.public_part)
@@ -48,37 +42,18 @@ class RemoteClusterSetup:
             raise errors.ProgrammingError(message="Can't derive fingerprint from generated openssh key")
 
         model = model.with_auth_key_fingerprint(pfp)
-        remote_cluster = await self.__repo.insert(user, model)
-        try:
-            await self.enable_ssh_remote_cluster(remote_cluster.id, kpair)
-        except Exception:
-            # Without the stored private key the cluster can't be used; remove it so the request can be retried
-            logger.error(f"Storing the ssh key for remote cluster {remote_cluster.id} failed, removing the cluster")
-            await self.__repo.delete(user, remote_cluster.id)
-            raise
+        await self._enable_ssh_remote_cluster(id, kpair)
 
-        return remote_cluster, kpair
+        return model, kpair
 
-    async def delete_remote_cluster(self, user: APIUser, cluster_id: ClusterId) -> None:
-        """Delete a remote cluster and remove its ssh private key from the identities secret.
-
-        The key is removed before the cluster, so that if removing it
-        fails the cluster is still there and the request can be retried.
-        """
+    async def delete_remote_cluster_key(self, user: APIUser, cluster_id: ClusterId) -> None:
+        """Remove its ssh private key from the identities secret."""
         if not user.is_admin:
             raise errors.ForbiddenError(message="You do not have the required permissions for this operation.")
 
-        try:
-            cluster = await self.__repo.select(cluster_id)
-        except errors.MissingResourceError:
-            return
+        await self.__remove_auth_key(cluster_id)
 
-        if cluster.ssh_settings is not None:
-            await self.__remove_auth_key(cluster_id)
-
-        await self.__repo.delete(user, cluster_id)
-
-    async def enable_ssh_remote_cluster(self, remote_cluster_id: ClusterId, kpair: models.SshKeyPair) -> None:
+    async def _enable_ssh_remote_cluster(self, remote_cluster_id: ClusterId, kpair: models.SshKeyPair) -> None:
         """Enable ssh for the remote cluster.
 
         It generates a ssh keypair that will be used to connect to the

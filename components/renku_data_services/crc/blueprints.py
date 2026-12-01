@@ -42,7 +42,6 @@ from renku_data_services.crc.models import (
     ResourcePool,
     ResourcePoolMemberIdentifier,
 )
-from renku_data_services.crc.remote_cluster import RemoteClusterSetup
 from renku_data_services.k8s.constants import ClusterId
 from renku_data_services.users.db import UserRepo as KcUserRepo
 from renku_data_services.users.models import UserInfo
@@ -891,7 +890,6 @@ class ClustersBP(CustomBlueprint):
     """Handlers for dealing with the cluster definitions."""
 
     repo: ClusterRepository
-    remote_cluster_setup: RemoteClusterSetup
     authenticator: base_models.Authenticator
 
     def get_all(self) -> BlueprintFactoryResponse:
@@ -914,7 +912,7 @@ class ClustersBP(CustomBlueprint):
         @validate(json=apispec.Cluster)
         async def _handler(_request: Request, user: base_models.APIUser, body: apispec.Cluster) -> HTTPResponse:
             cluster = validate_cluster(body)
-            cluster, kpair = await self.remote_cluster_setup.setup_remote_cluster(user, cluster)
+            cluster, kpair = await self.repo.insert(user, cluster)
             response = apispec.ClusterWithId.model_validate(cluster).model_copy(
                 update={"ssh_public_key": kpair.public_part if kpair else None}
             )
@@ -973,7 +971,7 @@ class ClustersBP(CustomBlueprint):
         @authenticate(self.authenticator)
         @only_admins
         async def _handler(_request: Request, user: base_models.APIUser, cluster_id: ULID) -> HTTPResponse:
-            await self.remote_cluster_setup.delete_remote_cluster(user, ClusterId(cluster_id))
+            await self.repo.delete(user, ClusterId(cluster_id))
 
             return HTTPResponse(status=204)
 
