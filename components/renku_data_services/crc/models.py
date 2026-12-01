@@ -522,6 +522,20 @@ class RemoteConfigurationKind(StrEnum):
 
 
 @dataclass(frozen=True, eq=True, kw_only=True)
+class RemoteRequiredEnvVariable:
+    """An environment variable that session launchers should set to start sessions on a remote pool."""
+
+    name: str
+    description: str
+    example: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Self:
+        """Convert a dict object into a RemoteRequiredEnvVariable instance."""
+        return cls(name=data["name"], description=data["description"], example=data.get("example") or None)
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
 class RemoteConfigurationFirecrest:
     """Model for remote configurations using the FirecREST API."""
 
@@ -530,6 +544,7 @@ class RemoteConfigurationFirecrest:
     api_url: str
     system_name: str
     partition: str | None = None
+    required_env_variables: tuple[RemoteRequiredEnvVariable, ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Self:
@@ -539,6 +554,9 @@ class RemoteConfigurationFirecrest:
             api_url=data["api_url"],
             system_name=data["system_name"],
             partition=data.get("partition") or None,
+            required_env_variables=tuple(
+                RemoteRequiredEnvVariable.from_dict(env) for env in data.get("required_env_variables") or []
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -580,11 +598,15 @@ class RemoteConfigurationFirecrestPatch:
     api_url: str | None = None
     system_name: str | None = None
     partition: str | None = None
+    required_env_variables: tuple[RemoteRequiredEnvVariable, ...] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert this instance of RemoteConfigurationPatch into a dictionary."""
         res = asdict(self)
         res["kind"] = self.kind.value
+        if self.required_env_variables is None:
+            # Do not remove previous list when the patch is empty
+            del res["required_env_variables"]
         return res
 
 
