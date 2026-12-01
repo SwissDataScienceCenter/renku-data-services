@@ -998,7 +998,7 @@ def ssh_proxy_session_extras(
 async def fully_determine_resource_pool(
     rp_repo: ResourcePoolRepository, user: APIUser, resource_class_id: int | None
 ) -> tuple[ResourcePool, ResourceClass]:
-    """Bla."""
+    """Load the resource class and pool, falling back to the default pool if no resource_class_id is given.."""
 
     if resource_class_id is None:
         resource_pool = await rp_repo.get_default_resource_pool()

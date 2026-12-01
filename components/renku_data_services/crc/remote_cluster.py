@@ -75,7 +75,6 @@ class RemoteClusterSshSetup:
         if existing is None:
             await self.__k8s_client.create(secret, refresh=False)
         else:
-            # A merge patch on stringData replaces the keys in data
             await self.__k8s_client.patch(secret, {"stringData": string_data})
 
     async def __remove_auth_key(self, cluster_id: ClusterId) -> None:
