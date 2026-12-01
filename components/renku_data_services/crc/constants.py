@@ -12,3 +12,6 @@ SESSION_PRIORITY_VALUE: Final[int] = 100
 
 PREEMPTIBLE_PRIORITY_VALUE: Final[int] = -5
 """The priority of sessions and jobs in a preemptible resource class."""
+
+DEFAULT_SESSION_PRIORITY_CLASS: Final[str] = "renku-session-default"
+"""The priority class of sessions and jobs in a resource pool without a quota."""

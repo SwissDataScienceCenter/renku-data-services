@@ -444,11 +444,16 @@ async def cleanup_orphaned_capacity_reservations(dm: DependencyManager) -> None:
 
 
 async def migrate_quota_priority_classes(dm: DependencyManager) -> None:
-    """Update the priority classes and scopes of existing resource quotas."""
+    """Update the priority classes and scopes of existing resource quotas and the default priority class."""
     if dm.config.dummy_stores:
         return
     while True:
         try:
+            for cluster_id in await dm.resource_pool_query_repo.get_cluster_ids_without_quota():
+                try:
+                    await dm.quota_repo.ensure_default_priority_class(cluster_id)
+                except Exception as e:
+                    logger.warning(f"Could not ensure the default priority class in cluster {cluster_id}: {e}")
             for quota_id, cluster_id in await dm.resource_pool_query_repo.get_quota_ids():
                 try:
                     await dm.quota_repo.migrate_quota(quota_id, cluster_id)
