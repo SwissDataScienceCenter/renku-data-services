@@ -321,7 +321,7 @@ class SSHKeysBP(CustomBlueprint):
 
         @validate(json=apispec.SessionAuthorizeRequest)
         async def _authorize(_: Request, body: apispec.SessionAuthorizeRequest, session_id: str) -> JSONResponse:
-            session_data = await self.ssh_authorize.authorize_cluster(body.public_key, session_id)
+            session_data = await self.ssh_authorize.authorize_remote_cluster_access(body.public_key, session_id)
             result = apispec.SessionAuthorizeResponse(
                 target_host=session_data.target_host,
                 target_port=session_data.target_port,

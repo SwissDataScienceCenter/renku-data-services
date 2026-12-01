@@ -23,7 +23,7 @@ class SSHSessionAuthorize:
         self.__k8s_client = k8s_client
         self.__cluster_repo = cluster_repo
 
-    async def authorize_cluster(self, public_key: str, session_id: str) -> SshSessionData:
+    async def authorize_remote_cluster_access(self, public_key: str, session_id: str) -> SshSessionData:
         """Authorize a session name coming from a remote cluster."""
 
         fp = fingerprint_ssh_public_key(public_key)
