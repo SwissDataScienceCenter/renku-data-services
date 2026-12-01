@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from sqlalchemy import NullPool, delete, false, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.orm import contains_eager, selectinload
+from sqlalchemy.orm import contains_eager, joinedload, selectinload
 from sqlalchemy.sql import Select, or_
 from ulid import ULID
 
@@ -1926,7 +1926,7 @@ class ClusterRepository:
     async def select_all(self, cluster_id: ULID | None = None) -> AsyncGenerator[SavedClusterSettings, Any]:
         """Get cluster configurations from the database."""
         async with self.session_maker() as session:
-            query = select(ClusterORM).join(ClusterORM.ssh_settings)
+            query = select(ClusterORM).options(joinedload(ClusterORM.ssh_settings))
             if cluster_id is not None:
                 query = query.where(ClusterORM.id == cluster_id)
 
@@ -1982,7 +1982,7 @@ class ClusterRepository:
         async with self.session_maker() as session, session.begin():
             saved_cluster = (
                 await session.scalars(
-                    select(ClusterORM).join(ClusterORM.ssh_settings).where(ClusterORM.id == cluster_id)
+                    select(ClusterORM).options(joinedload(ClusterORM.ssh_settings)).where(ClusterORM.id == cluster_id)
                 )
             ).one_or_none()
             if saved_cluster is None:
