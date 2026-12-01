@@ -591,7 +591,7 @@ class ClassesBP(CustomBlueprint):
         async def _get_all(
             request: Request, user: base_models.APIUser, resource_pool_id: int, query: apispec.ResourceClassParams
         ) -> HTTPResponse:
-            res = await self.repo.get_classes(api_user=user, resource_pool_id=resource_pool_id, name=query.name)
+            res = await self.repo.get_classes_with_usage(user, resource_pool_id, name=query.name)
             return validated_json(apispec.ResourceClassesWithIdResponse, res)
 
         return "/resource_pools/<resource_pool_id>/classes", ["GET"], _get_all

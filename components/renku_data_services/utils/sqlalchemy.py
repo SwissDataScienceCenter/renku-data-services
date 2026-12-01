@@ -37,7 +37,7 @@ class CreditType(types.TypeDecorator):
 
     def process_bind_param(self, value: Credit | None, dialect: Dialect) -> int | None:
         """Transform to int."""
-        return value.value if value is not None else None
+        return value.to_int() if value is not None else None
 
     def process_result_value(self, value: int | None, dialect: Dialect) -> Credit | None:
         """Transform into Credit."""

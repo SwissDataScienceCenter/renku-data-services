@@ -1738,6 +1738,27 @@ components:
         default_storage: 10
         quota_enforced: false
         id: 1
+    ResourceClassWithIdAndUsage:
+      allOf:
+        - $ref: "#/components/schemas/ResourceClassWithId"
+        - type: object
+          properties:
+            usage_hours_remaining:
+              $ref: "#/components/schemas/UsageHoursRemaining"
+            usage_hours_reset_at:
+              $ref: "#/components/schemas/UsageHoursResetAt"
+      example:
+        name: "resource class"
+        default: true
+        cpu: 1.5
+        memory: 2
+        gpu: 0
+        max_storage: 100
+        default_storage: 10
+        quota_enforced: true
+        id: 1
+        usage_hours_remaining: 3.5
+        usage_hours_reset_at: "2026-11-23T00:00:00Z"
     ResourceClassWithIdFiltered:
       allOf:
         - $ref: "#/components/schemas/ResourceClassWithId"
@@ -1747,8 +1768,8 @@ components:
               type: boolean
             usage_hours_remaining:
               $ref: "#/components/schemas/UsageHoursRemaining"
-            usage_hours_total:
-              $ref: "#/components/schemas/UsageHoursTotal"
+            usage_hours_reset_at:
+              $ref: "#/components/schemas/UsageHoursResetAt"
       example:
         name: "resource class"
         default: true
@@ -1791,7 +1812,7 @@ components:
       # Note: this needs to be separate from ResourceClassesWithId, or it doesn't get generated
       type: array
       items:
-        $ref: "#/components/schemas/ResourceClassWithId"
+        $ref: "#/components/schemas/ResourceClassWithIdAndUsage"
       uniqueItems: true
       example:
         - name: "resource class 1"
@@ -2393,17 +2414,21 @@ components:
       description: Number of resource hours remaining for the user
       example: 3.141
       minimum: 0
-    UsageHoursTotal:
-      type: number
-      format: double
-      description: Total number of resource hours available to the user
-      example: 10
+    UsageHoursResetAt:
+      type: string
+      format: date-time
+      description: |
+        When the remaining resource hours are next replenished, i.e. when the limit that currently
+        constrains the user (the weekly per-user limit or the resource pool balance) resets.
+        Not set if that limit never resets.
+      example: "2026-11-23T00:00:00Z"
       minimum: 0
       default: null
     CreditsUsed:
-      type: integer
+      type: number
+      format: double
       description: Amount of the resource credits used so far
-      example: 300
+      example: 300.5
       minimum: 0
     Storage:
       type: integer

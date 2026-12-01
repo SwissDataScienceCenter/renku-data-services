@@ -10,7 +10,7 @@ from ulid import ULID
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER
 from renku_data_services.k8s.models import GVK, K8sObject
 from renku_data_services.resource_usage.core import ResourceDataFacade
-from renku_data_services.resource_usage.model import ComputeCapacity, DataSize, RequestData, ResourcesRequest
+from renku_data_services.resource_usage.model import ComputeCapacity, Credit, DataSize, RequestData, ResourcesRequest
 
 
 def test_cpu_usage_add() -> None:
@@ -274,3 +274,14 @@ def test_resource_data_facade() -> None:
     assert nd.gpu_count == 3
     assert nd.gpu_product == "NVIDIA-A100-80GB-PCIe-MIG-2g.20gb"
     assert nd.kind == "Node"
+
+
+@pytest.mark.parametrize("value,expected", [(0.0, 0), (50.0, 50), (-1.0, -1)])
+def test_credit_to_int(value: float, expected: int) -> None:
+    assert Credit.from_float(value).to_int() == expected
+
+
+@pytest.mark.parametrize("value", [0.5, 12.25, -0.5])
+def test_credit_to_int_rejects_fractions(value: float) -> None:
+    with pytest.raises(ValueError):
+        Credit.from_float(value).to_int()

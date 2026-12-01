@@ -16,6 +16,8 @@ class OpenMeterConfig:
     meter_key: str
     feature_key: str
     customer_key_prefix: str
+    rate_meter_key: str = "compute_unit_rate"
+    """Meter with the highest credits per hour (MAX of the `cu_per_hour` of the usage events) of resource classes."""
 
     @classmethod
     def from_env(cls) -> OpenMeterConfig:
@@ -27,4 +29,5 @@ class OpenMeterConfig:
             meter_key=os.environ.get("OPENMETER_METER_KEY", "compute_units"),
             feature_key=os.environ.get("OPENMETER_FEATURE_KEY", "compute_units"),
             customer_key_prefix=os.environ.get("OPENMETER_CUSTOMER_KEY_PREFIX", "renku-pool-"),
+            rate_meter_key=os.environ.get("OPENMETER_RATE_METER_KEY", "compute_unit_rate"),
         )
