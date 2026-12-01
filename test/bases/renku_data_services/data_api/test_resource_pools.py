@@ -11,7 +11,7 @@ from ulid import ULID
 
 from renku_data_services.data_api.dependencies import DependencyManager
 from renku_data_services.resource_usage.db import ResourceRequestsRepo
-from renku_data_services.resource_usage.model import Credit, ResourceClassCost, next_week_start
+from renku_data_services.resource_usage.model import Credit, next_week_start
 from renku_data_services.users.models import UserInfo
 from test.bases.renku_data_services.data_api.utils import create_dummy_oauth_client, create_rp
 from test.components.renku_data_services.resource_usage.helper import FakeMetering
@@ -2061,9 +2061,8 @@ async def test_resource_pools_quota_with_partial_usage(
 
     repo = ResourceRequestsRepo(app_manager_instance.config.db.async_session_maker)
 
-    # Cost is 50 credits per hour
-    cost = ResourceClassCost(resource_class_id=class_id, cost=Credit.from_int(50))
-    await repo.set_resource_class_costs(cost)
+    # The class costs 50 credits per hour in the metering service
+    fake_metering.class_rates[(resource_pool_id, class_id)] = Credit.from_int(50)
 
     # Set the weekly user limit and the total pool limit
     await repo.set_user_limits(resource_pool_id, Credit.from_int(user_limit))
@@ -2086,6 +2085,80 @@ async def test_resource_pools_quota_with_partial_usage(
     expected_reset_at = next_week_start() if binding_limit == "user" else fake_metering.period_end
     assert datetime.fromisoformat(resource_class["usage_hours_reset_at"]) == expected_reset_at
     assert "usage_hours_total" not in resource_class
+
+
+@pytest.mark.asyncio
+@pytest.mark.xdist_group("sessions")
+@pytest.mark.parametrize(
+    "quota_enforced,name_filter,expected_hours",
+    [
+        # 200 user limit - 50 used = 150 credits = 3 hours of the rated class
+        (True, None, 3.0),
+        # Filtering by name still uses the quota of the whole pool
+        (True, "rated-class", 3.0),
+        # Without quota enforcement in the pool the hours are not reported, like when listing pools
+        (False, None, None),
+    ],
+)
+async def test_resource_pool_classes_usage_hours(
+    sanic_client: SanicASGITestClient,
+    admin_headers: dict[str, str],
+    user_headers: dict[str, str],
+    regular_user,
+    valid_resource_pool_payload: dict[str, Any],
+    cluster: KindCluster,
+    app_manager_instance,
+    fake_metering: FakeMetering,
+    quota_enforced: bool,
+    name_filter: str | None,
+    expected_hours: float | None,
+) -> None:
+    """Test that listing the classes of a resource pool returns the remaining usage hours of the user."""
+    resource_class = {
+        "cpu": 1.0,
+        "memory": 2048,
+        "gpu": 0,
+        "max_storage": 100,
+        "default_storage": 10,
+        "node_affinities": [],
+        "tolerations": [],
+        "quota_enforced": quota_enforced,
+    }
+    payload = valid_resource_pool_payload.copy()
+    payload["classes"] = [
+        {**resource_class, "name": "rated-class", "default": True},
+        {**resource_class, "name": "unrated-class", "default": False},
+    ]
+    payload["quota"] = {"cpu": 10, "memory": 10000, "gpu": 0}
+
+    _, res = await create_rp(payload, sanic_client)
+    assert res.status_code == 201, res.text
+    resource_pool_id = res.json["id"]
+    rated_class_id = next(c["id"] for c in res.json["classes"] if c["name"] == "rated-class")
+
+    repo = ResourceRequestsRepo(app_manager_instance.config.db.async_session_maker)
+    fake_metering.class_rates[(resource_pool_id, rated_class_id)] = Credit.from_int(50)
+    await repo.set_user_limits(resource_pool_id, Credit.from_int(200))
+    fake_metering.pool_limits[resource_pool_id] = Credit.from_int(1000)
+    fake_metering.add_usage(resource_pool_id, regular_user.id, 50)
+
+    params = {"name": name_filter} if name_filter is not None else None
+    _, res = await sanic_client.get(
+        f"/api/data/resource_pools/{resource_pool_id}/classes", headers=user_headers, params=params
+    )
+    assert res.status_code == 200, res.text
+    classes = {c["name"]: c for c in res.json}
+
+    assert classes["rated-class"].get("usage_hours_remaining") == expected_hours
+    if expected_hours is None:
+        assert classes["rated-class"].get("usage_hours_reset_at") is None
+    else:
+        assert datetime.fromisoformat(classes["rated-class"]["usage_hours_reset_at"]) == next_week_start()
+    if name_filter is None:
+        # A class without a rate has no remaining hours
+        assert classes["unrated-class"].get("usage_hours_remaining") is None
+    else:
+        assert set(classes) == {name_filter}
 
 
 @pytest.mark.asyncio
@@ -2126,9 +2199,8 @@ async def test_resource_pools_quota_with_no_usage(
 
     repo = ResourceRequestsRepo(app_manager_instance.config.db.async_session_maker)
 
-    # Cost is 50 credits per hour
-    cost = ResourceClassCost(resource_class_id=class_id, cost=Credit.from_int(50))
-    await repo.set_resource_class_costs(cost)
+    # The class costs 50 credits per hour in the metering service
+    fake_metering.class_rates[(resource_pool_id, class_id)] = Credit.from_int(50)
 
     # Set user limits
     await repo.set_user_limits(resource_pool_id, Credit.from_int(200))
@@ -2252,9 +2324,8 @@ async def test_resource_pools_quota_exceeded(
 
     repo = ResourceRequestsRepo(app_manager_instance.config.db.async_session_maker)
 
-    # Cost is 50 credits per hour
-    cost = ResourceClassCost(resource_class_id=class_id, cost=Credit.from_int(50))
-    await repo.set_resource_class_costs(cost)
+    # The class costs 50 credits per hour in the metering service
+    fake_metering.class_rates[(resource_pool_id, class_id)] = Credit.from_int(50)
 
     # Set user limits
     await repo.set_user_limits(resource_pool_id, Credit.from_int(100))
@@ -2377,11 +2448,8 @@ async def test_resource_pools_quota_with_no_limits(
     resource_pool_id = created_pool["id"]
     class_id = created_pool["classes"][0]["id"]
 
-    repo = ResourceRequestsRepo(app_manager_instance.config.db.async_session_maker)
-
-    # Set cost but NO limits
-    cost = ResourceClassCost(resource_class_id=class_id, cost=Credit.from_int(50))
-    await repo.set_resource_class_costs(cost)
+    # Set a rate but NO limits
+    fake_metering.class_rates[(resource_pool_id, class_id)] = Credit.from_int(50)
 
     # The user has used 50 credits (1 hour) this week
     fake_metering.add_usage(resource_pool_id, regular_user.id, 50)
@@ -2453,7 +2521,7 @@ async def test_resource_pool_members_put_replaces(
 
 @pytest.mark.asyncio
 @pytest.mark.xdist_group("sessions")
-async def test_resource_pools_quota_with_no_costs(
+async def test_resource_pools_quota_with_no_rates(
     sanic_client: SanicASGITestClient,
     admin_headers: dict[str, str],
     user_headers: dict[str, str],
@@ -2463,7 +2531,7 @@ async def test_resource_pools_quota_with_no_costs(
     app_manager_instance,
     fake_metering: FakeMetering,
 ) -> None:
-    """Test resource pools endpoint returns null for usage_hours_remaining when no costs are defined."""
+    """Test resource pools endpoint returns null for usage_hours_remaining when the classes have no rate."""
     payload = valid_resource_pool_payload.copy()
     payload["classes"] = [
         {
@@ -2488,7 +2556,7 @@ async def test_resource_pools_quota_with_no_costs(
 
     repo = ResourceRequestsRepo(app_manager_instance.config.db.async_session_maker)
 
-    # Set user limits but NO costs
+    # Set user limits but NO rates (e.g. the class was not used in the last 90 days)
     await repo.set_user_limits(resource_pool_id, Credit.from_int(200))
 
     # The user has used 50 credits (1 hour) this week
@@ -2501,7 +2569,7 @@ async def test_resource_pools_quota_with_no_costs(
     resource_pool = next((p for p in res.json if p["id"] == resource_pool_id), None)
     assert resource_pool is not None, "Resource pool not found in response"
 
-    # credits_used is reported even if the classes have no cost
+    # credits_used is reported even if the classes have no rate
     assert resource_pool["credits_used"] == 50
 
     resource_class = resource_pool["classes"][0]

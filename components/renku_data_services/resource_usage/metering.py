@@ -62,6 +62,13 @@ class ResourceUsageMetering(Protocol):
         """
         ...
 
+    async def get_class_rates(self, resource_pool_id: int) -> dict[int, Credit]:
+        """Get the credits per hour that each resource class of a resource pool costs.
+
+        Classes without a known rate are missing from the result.
+        """
+        ...
+
 
 class WindowSize(StrEnum):
     """Query aggrgegation window size."""
@@ -257,6 +264,32 @@ _entitlement_value_query_response_adapter: TypeAdapter[EntitlementValueQueryResp
 )
 
 
+class Feature(BaseModel):
+    """Response from OpenMeter feature query."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    key: str
+    meterSlug: str | None = None
+    """The meter that the feature is associated with and based on which usage is calculated."""
+    meterGroupByFilters: dict[str, str] | None = None
+    """Optional simple meter group by filters (exact match)."""
+    advancedMeterGroupByFilters: dict[str, dict[str, Any]] | None = None
+    """Optional advanced meter group by filters, takes precedence over the simple filters."""
+
+    def usage_filters(self) -> dict[str, dict[str, Any]]:
+        """The group by filters that select which usage of the meter counts towards the feature."""
+        if self.advancedMeterGroupByFilters:
+            return dict(self.advancedMeterGroupByFilters)
+        return {k: {"$eq": v} for k, v in (self.meterGroupByFilters or {}).items()}
+
+
+RESOURCE_CLASS_GROUP_BY = "resource_class"
+"""The meter group by key that holds the resource class ID."""
+CLASS_RATE_LOOKBACK = timedelta(days=90)
+"""How far back usage events are looked at to find the hourly rate of a resource class."""
+
+
 def _validate[T: BaseModel](model: type[T], body: Any) -> T:
     try:
         return model.model_validate(body)
@@ -277,8 +310,10 @@ class OpenMeterClient(ResourceUsageMetering):
         self._headers = {"Authorization": f"Bearer {config.token}"} if config.token else {}
         self._client = httpx.AsyncClient(timeout=30)
         self._meter_key = config.meter_key
+        self._rate_meter_key = config.rate_meter_key
         self._feature_key = config.feature_key
         self._customer_key_prefix = config.customer_key_prefix
+        self._usage_filters: dict[str, dict[str, Any]] | None = None
 
     async def _request(self, method: str, path: str, *, allow_404: bool = False, **kwargs: Any) -> Any | None:
         """Call OpenMeter and return the decoded JSON body.
@@ -308,6 +343,26 @@ class OpenMeterClient(ResourceUsageMetering):
         """Query a meter in OpenMeter."""
         res = await self._request("POST", f"/api/v1/meters/{meter_id_or_slug}/query", json=body)
         return _validate(MeterQueryResponse, res)
+
+    async def query_feature(self, feature_id_or_key: str) -> Feature | None:
+        """Query a feature in OpenMeter."""
+        res = await self._request("GET", f"/api/v1/features/{feature_id_or_key}", allow_404=True)
+        if res is None:
+            return None
+        return _validate(Feature, res)
+
+    async def _get_usage_filters(self) -> dict[str, dict[str, Any]]:
+        """Get the meter group by filters of the feature, so that usage is counted like the entitlement counts it.
+
+        E.g. the feature may only count billable usage. The result is cached once it has been loaded.
+        """
+        if self._usage_filters is None:
+            feature = await self.query_feature(self._feature_key)
+            if feature is None:
+                logger.warning(f"OpenMeter feature {self._feature_key} not found, usage is not filtered")
+                return {}
+            self._usage_filters = feature.usage_filters()
+        return dict(self._usage_filters)
 
     async def query_customer_entitlement(
         self, customer_id_or_key: str, feature_key: str
@@ -422,9 +477,11 @@ class OpenMeterClient(ResourceUsageMetering):
             body.from_ = start_date
         if end_date is not None:
             body.to = end_date
+        filters = await self._get_usage_filters()
         if user_id is not None:
-            body.advancedMeterGroupByFilters = {"user_id": {"$eq": user_id}}
+            filters["user_id"] = {"$eq": user_id}
             body.groupBy = ["user_id"]
+        body.advancedMeterGroupByFilters = filters or None
         res = await self.query_meter(self._meter_key, body.model_dump(mode="json", by_alias=True, exclude_none=True))
         if not res.data:
             return CreditUsage(
@@ -447,3 +504,43 @@ class OpenMeterClient(ResourceUsageMetering):
         """
         now = current_time.astimezone(UTC) if current_time is not None else datetime.now(UTC)
         return await self.get_usage(resource_pool_id, user_id, week_start(now), now)
+
+    async def get_class_rates(self, resource_pool_id: int) -> dict[int, Credit]:
+        """Get the credits per hour of each resource class in a resource pool from OpenMeter.
+
+        The collector that sends the usage events prices the resources and puts the rate in each event as
+        `cu_per_hour`, OpenMeter itself does not store a price per class. The rate meter aggregates it with MAX,
+        per day here, and the rate of the most recent day that a class was used is taken. So a price change applies
+        as soon as the class is used again, and within a day the most expensive rate is used so that the
+        remaining hours are never overestimated.
+        Classes without usage events in the last CLASS_RATE_LOOKBACK have no rate.
+        """
+        now = datetime.now(UTC)
+        request = MeterQueryRequest(
+            subject=[self.get_resource_pool_key(resource_pool_id)],
+            to=now,
+            groupBy=[RESOURCE_CLASS_GROUP_BY],
+            windowSize=WindowSize.DAY,
+            advancedMeterGroupByFilters=(await self._get_usage_filters()) or None,
+        )
+        request.from_ = now - CLASS_RATE_LOOKBACK
+        res = await self.query_meter(
+            self._rate_meter_key, request.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        latest: dict[int, MeterQueryRow] = {}
+        for row in res.data:
+            try:
+                class_id = int(row.groupBy.get(RESOURCE_CLASS_GROUP_BY) or "")
+            except ValueError:
+                # E.g. storage usage has the resource class `storage` and pods outside of sessions have none
+                continue
+            if row.value <= 0:
+                continue
+            current = latest.get(class_id)
+            if (
+                current is None
+                or row.windowStart > current.windowStart
+                or (row.windowStart == current.windowStart and row.value > current.value)
+            ):
+                latest[class_id] = row
+        return {class_id: Credit.from_float(row.value) for class_id, row in latest.items()}

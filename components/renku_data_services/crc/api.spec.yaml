@@ -1738,6 +1738,27 @@ components:
         default_storage: 10
         quota_enforced: false
         id: 1
+    ResourceClassWithIdAndUsage:
+      allOf:
+        - $ref: "#/components/schemas/ResourceClassWithId"
+        - type: object
+          properties:
+            usage_hours_remaining:
+              $ref: "#/components/schemas/UsageHoursRemaining"
+            usage_hours_reset_at:
+              $ref: "#/components/schemas/UsageHoursResetAt"
+      example:
+        name: "resource class"
+        default: true
+        cpu: 1.5
+        memory: 2
+        gpu: 0
+        max_storage: 100
+        default_storage: 10
+        quota_enforced: true
+        id: 1
+        usage_hours_remaining: 3.5
+        usage_hours_reset_at: "2026-11-23T00:00:00Z"
     ResourceClassWithIdFiltered:
       allOf:
         - $ref: "#/components/schemas/ResourceClassWithId"
@@ -1791,7 +1812,7 @@ components:
       # Note: this needs to be separate from ResourceClassesWithId, or it doesn't get generated
       type: array
       items:
-        $ref: "#/components/schemas/ResourceClassWithId"
+        $ref: "#/components/schemas/ResourceClassWithIdAndUsage"
       uniqueItems: true
       example:
         - name: "resource class 1"

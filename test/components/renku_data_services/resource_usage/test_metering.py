@@ -23,7 +23,6 @@ from renku_data_services.resource_usage.model import (
     Credit,
     CreditBalance,
     CreditUsage,
-    ResourceClassCostWithPool,
     next_week_start,
     week_start,
 )
@@ -46,6 +45,35 @@ METER_USAGE: dict[tuple[str, str], float] = {
     ("renku-pool-1", EXISTING_USER_ID): 12.5,
     ("renku-pool-1", OTHER_USER_ID): 7.5,
     ("renku-pool-2", EXISTING_USER_ID): 3.0,
+}
+
+# Highest credits per hour per (subject, resource class) over the last week for the `compute_unit_rate` meter,
+# the class is a string in OpenMeter and not every row is for a resource class.
+# The rows are per day: (day, rate) with the day as the number of days before today.
+METER_CLASS_RATES: dict[tuple[str, str], list[tuple[int, float]]] = {
+    # The price went up, the most recent day the class was used counts
+    ("renku-pool-1", "1"): [(60, 0.25), (3, 0.5)],
+    # The price went down, older and higher rates do not count
+    ("renku-pool-1", "2"): [(80, 9.0), (10, 6.0)],
+    ("renku-pool-1", "3"): [(1, 0.0)],  # A rate of zero is not a rate
+    ("renku-pool-1", "storage"): [(1, 0.5)],  # Not a resource class
+    ("renku-pool-1", ""): [(1, 0.5)],  # Not a resource class
+    ("renku-pool-2", "4"): [(89, 3.0)],
+}
+RATE_METER_KEY = "compute_unit_rate"
+USAGE_FILTERS = {"billable": {"$eq": "true"}}
+
+FEATURES: dict[str, dict[str, Any]] = {
+    EXISTING_FEATURE_KEY: {
+        "id": "01J0000000000000000000001",
+        "key": EXISTING_FEATURE_KEY,
+        "name": "Compute units (billable)",
+        "meterSlug": EXISTING_FEATURE_KEY,
+        "meterGroupByFilters": {"billable": "true"},
+        "advancedMeterGroupByFilters": USAGE_FILTERS,
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:00:00Z",
+    }
 }
 
 ENTITLEMENTS: dict[tuple[str, str], dict[str, Any]] = {
@@ -98,6 +126,9 @@ class FakeOpenMeter:
             return httpx.Response(self.fail_with_status, text="fake failure")
 
         path = request.url.path
+        if m := re.fullmatch(r"/api/v1/features/([^/]+)", path):
+            feature = FEATURES.get(m.group(1))
+            return httpx.Response(200, json=feature) if feature is not None else httpx.Response(404)
         if m := re.fullmatch(r"/api/v1/meters/([^/]+)/query", path):
             return self._query_meter(m.group(1), json.loads(request.content))
         if m := re.fullmatch(r"/api/v2/customers/([^/]+)/entitlements/([^/]+)/value", path):
@@ -109,9 +140,24 @@ class FakeOpenMeter:
         return httpx.Response(404)
 
     def _query_meter(self, meter_key: str, body: dict[str, Any]) -> httpx.Response:
+        subjects = body["subject"]
+        if meter_key == RATE_METER_KEY:
+            today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+            rows = [
+                {
+                    "value": rate,
+                    "subject": s,
+                    "groupBy": {"resource_class": c},
+                    "windowStart": (today - timedelta(days=days_ago)).isoformat(),
+                    "windowEnd": (today - timedelta(days=days_ago - 1)).isoformat(),
+                }
+                for (s, c), daily_rates in METER_CLASS_RATES.items()
+                if s in subjects
+                for days_ago, rate in daily_rates
+            ]
+            return httpx.Response(200, json={"data": rows})
         if meter_key != EXISTING_FEATURE_KEY:
             return httpx.Response(404)
-        subjects = body["subject"]
         user_filter = body.get("advancedMeterGroupByFilters", {}).get("user_id", {}).get("$eq")
         # Without windowSize, OpenMeter returns one window spanning the whole queried period.
         window = {
@@ -174,7 +220,7 @@ async def test_query_compute_usage_existing_user(client: OpenMeterClient, fake_o
     assert request.headers["Authorization"] == "Bearer test-token"
     assert fake_openmeter.meter_query_bodies()[-1] == {
         "subject": ["renku-pool-1"],
-        "advancedMeterGroupByFilters": {"user_id": {"$eq": EXISTING_USER_ID}},
+        "advancedMeterGroupByFilters": {**USAGE_FILTERS, "user_id": {"$eq": EXISTING_USER_ID}},
         "groupBy": ["user_id"],
     }
 
@@ -183,7 +229,11 @@ async def test_query_compute_usage_no_user(client: OpenMeterClient, fake_openmet
     """Test querying compute usage without specifying a user."""
     result = await client.get_usage(resource_pool_id=1, user_id=None, start_date=None, end_date=None)
     assert result.value == 20
-    assert fake_openmeter.meter_query_bodies()[-1] == {"subject": ["renku-pool-1"]}
+    # Only the usage that the feature counts, e.g. billable usage, is included
+    assert fake_openmeter.meter_query_bodies()[-1] == {
+        "subject": ["renku-pool-1"],
+        "advancedMeterGroupByFilters": USAGE_FILTERS,
+    }
 
 
 async def test_query_compute_usage_with_dates(client: OpenMeterClient, fake_openmeter: FakeOpenMeter) -> None:
@@ -267,13 +317,23 @@ async def test_get_limit(client: OpenMeterClient) -> None:
     assert result == CreditUsage(Credit.from_int(100), start=PERIOD_FROM, end=PERIOD_TO)
 
 
-async def test_get_limit_with_overage(client: OpenMeterClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Usage that is not covered by grants is not part of the limit."""
-    monkeypatch.setitem(
-        ENTITLEMENT_VALUES,
-        (EXISTING_CUSTOMER_KEY, EXISTING_FEATURE_KEY),
+@pytest.mark.parametrize(
+    "value",
+    [
         {"hasAccess": False, "balance": 0.0, "usage": 120.0, "overage": 20.0, "totalAvailableGrantAmount": 100.0},
-    )
+        # OpenMeter omits hasAccess when it is false, e.g. when the entitlement is exhausted
+        {"balance": 0.0, "usage": 120.0, "overage": 20.0, "totalAvailableGrantAmount": 100.0},
+    ],
+    ids=["with-has-access", "without-has-access"],
+)
+async def test_get_limit_with_overage(
+    client: OpenMeterClient, monkeypatch: pytest.MonkeyPatch, value: dict[str, Any]
+) -> None:
+    """Usage that is not covered by grants is not part of the limit."""
+    monkeypatch.setitem(ENTITLEMENT_VALUES, (EXISTING_CUSTOMER_KEY, EXISTING_FEATURE_KEY), value)
+    value_result = await client.query_customer_entitlement_value(EXISTING_CUSTOMER_KEY, EXISTING_FEATURE_KEY)
+    assert isinstance(value_result, MeteredEntitlementValue)
+    assert value_result.hasAccess is False
     result = await client.get_limit(resource_pool_id=1)
     assert result is not None
     assert result.value == Credit.from_int(100)
@@ -286,7 +346,16 @@ async def test_get_balance_and_limit_no_entitlement(client: OpenMeterClient) -> 
     assert await client.get_limit(resource_pool_id=2) is None
 
 
-@pytest.mark.parametrize("body", [{"hasAccess": True}, {"hasAccess": False, "config": '{"limit": 5}'}])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"hasAccess": True},
+        {"hasAccess": False, "config": '{"limit": 5}'},
+        # OpenMeter omits hasAccess when it is false
+        {},
+        {"config": '{"limit": 5}'},
+    ],
+)
 async def test_non_metered_entitlement_value(
     client: OpenMeterClient, fake_openmeter: FakeOpenMeter, body: dict[str, Any]
 ) -> None:
@@ -294,7 +363,7 @@ async def test_non_metered_entitlement_value(
     fake_openmeter.override_response = httpx.Response(200, json=body)
     result = await client.query_customer_entitlement_value(EXISTING_CUSTOMER_KEY, EXISTING_FEATURE_KEY)
     assert isinstance(result, NonMeteredEntitlementValue)
-    assert result.hasAccess is body["hasAccess"]
+    assert result.hasAccess is body.get("hasAccess", False)
     assert result.config == body.get("config")
     assert await client.get_balance(resource_pool_id=1) is None
     assert await client.get_limit(resource_pool_id=1) is None
@@ -307,6 +376,50 @@ async def test_partial_metered_entitlement_value_falls_back_to_non_metered(
     fake_openmeter.override_response = httpx.Response(200, json={"hasAccess": True, "balance": 80.0})
     result = await client.query_customer_entitlement_value(EXISTING_CUSTOMER_KEY, EXISTING_FEATURE_KEY)
     assert isinstance(result, NonMeteredEntitlementValue)
+
+
+@pytest.mark.parametrize(
+    "resource_pool_id,expected",
+    [
+        # The rate of the most recent day counts, classes with a zero rate and rows that are not
+        # for a resource class (e.g. storage) have no rate
+        (1, {1: Credit.from_float(0.5), 2: Credit.from_float(6.0)}),
+        (2, {4: Credit.from_float(3.0)}),
+        (3, {}),
+    ],
+)
+async def test_get_class_rates(
+    client: OpenMeterClient, fake_openmeter: FakeOpenMeter, resource_pool_id: int, expected: dict[int, Credit]
+) -> None:
+    """The rate of a class is the highest credits per hour of its usage events on the last day it was used."""
+    before = datetime.now(UTC)
+    assert await client.get_class_rates(resource_pool_id) == expected
+
+    requests = [r for r in fake_openmeter.requests if r.url.path.endswith("/query")]
+    assert [r.url.path for r in requests] == [f"/api/v1/meters/{RATE_METER_KEY}/query"]
+    for body in fake_openmeter.meter_query_bodies():
+        assert body["subject"] == [f"renku-pool-{resource_pool_id}"]
+        assert body["groupBy"] == ["resource_class"]
+        assert body["advancedMeterGroupByFilters"] == USAGE_FILTERS
+        assert body["windowSize"] == "DAY"
+        start, end = datetime.fromisoformat(body["from"]), datetime.fromisoformat(body["to"])
+        assert end - start == timedelta(days=90)
+        assert end >= before
+
+
+async def test_get_class_rates_error(client: OpenMeterClient, fake_openmeter: FakeOpenMeter) -> None:
+    """OpenMeter failures are raised so that callers can decide how to handle them."""
+    fake_openmeter.fail_with_status = 500
+    with pytest.raises(errors.ThirdPartyAPIError):
+        await client.get_class_rates(1)
+
+
+async def test_usage_without_feature(client: OpenMeterClient, fake_openmeter: FakeOpenMeter) -> None:
+    """If the feature does not exist the usage is not filtered instead of failing."""
+    client._feature_key = NON_EXISTING_FEATURE_KEY
+    result = await client.get_usage(resource_pool_id=1, user_id=None)
+    assert result.value == 20
+    assert "advancedMeterGroupByFilters" not in fake_openmeter.meter_query_bodies()[-1]
 
 
 async def test_get_balance_error(client: OpenMeterClient, fake_openmeter: FakeOpenMeter) -> None:
@@ -329,6 +442,7 @@ async def test_query_compute_usage_transport_error(
 
 async def test_query_compute_usage_invalid_json(client: OpenMeterClient, fake_openmeter: FakeOpenMeter) -> None:
     """Test that a non-JSON body from OpenMeter raises an error."""
+    await client._get_usage_filters()  # Load the feature first, so that the meter query gets the bad response
     fake_openmeter.override_response = httpx.Response(200, text="not json")
     with pytest.raises(errors.ThirdPartyAPIError):
         await client.get_usage(resource_pool_id=1, user_id=None)
@@ -336,6 +450,7 @@ async def test_query_compute_usage_invalid_json(client: OpenMeterClient, fake_op
 
 async def test_query_compute_usage_invalid_response(client: OpenMeterClient, fake_openmeter: FakeOpenMeter) -> None:
     """Test that a meter response that does not match the expected model raises an error."""
+    await client._get_usage_filters()  # Load the feature first, so that the meter query gets the bad response
     fake_openmeter.override_response = httpx.Response(200, json={"foo": 1})
     with pytest.raises(errors.ThirdPartyAPIError):
         await client.get_usage(resource_pool_id=1, user_id=None)
@@ -378,8 +493,8 @@ async def test_service_get_user_quota(service: ResourceUsageService) -> None:
     await service._repo.set_user_limits(1, Credit.from_int(50))
     result = await service.get_user_quota(resource_pool_id=1, user_id=EXISTING_USER_ID)
     assert result is not None
-    assert result.weekly_usage == Credit.from_int(12)
-    assert result.remaining == CreditBalance(Credit.from_int(38), next_week_start())
+    assert result.weekly_usage == Credit.from_float(12.5)
+    assert result.remaining == CreditBalance(Credit.from_float(37.5), next_week_start())
 
 
 async def test_service_get_usage_with_limits_error(
@@ -407,9 +522,9 @@ async def test_service_get_limits_pool_without_user_limit(service: ResourceUsage
         # Pool balance (80) is the binding constraint, it resets at the end of the entitlement period
         (None, True, 80, "period"),
         (200, True, 80, "period"),
-        # Weekly user limit is the binding constraint: 50 - 12 used this week, resets next Monday
-        (50, True, 38, "week"),
-        (50, False, 38, "week"),
+        # Weekly user limit is the binding constraint: 50 - 12.5 used this week, resets next Monday
+        (50, True, 37.5, "week"),
+        (50, False, 37.5, "week"),
         # Usage above the weekly limit is clamped to zero
         (10, True, 0, "week"),
         # Zero means no allowance at all
@@ -424,7 +539,7 @@ async def test_service_get_remaining_quota(
     monkeypatch: pytest.MonkeyPatch,
     user_limit: int | None,
     has_entitlement: bool,
-    expected_credits: int | None,
+    expected_credits: float | None,
     resets: str | None,
 ) -> None:
     """The remaining quota is the smaller of the pool balance and what is left of the weekly user limit."""
@@ -441,7 +556,7 @@ async def test_service_get_remaining_quota(
         assert result is None
     else:
         expected_expiry = PERIOD_TO if resets == "period" else next_week_start()
-        assert result == CreditBalance(Credit.from_int(expected_credits), expected_expiry)
+        assert result == CreditBalance(Credit.from_float(expected_credits), expected_expiry)
 
 
 async def test_service_get_remaining_quota_error(service: ResourceUsageService, fake_openmeter: FakeOpenMeter) -> None:
@@ -455,7 +570,7 @@ RESET_AT = datetime(2026, 11, 23, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
-    "cost,remaining_quota,expected",
+    "rate,remaining_quota,expected",
     [
         (None, CreditBalance(Credit.from_int(80), RESET_AT), (None, None)),
         (0, CreditBalance(Credit.from_int(80), RESET_AT), (None, None)),
@@ -465,21 +580,28 @@ RESET_AT = datetime(2026, 11, 23, tzinfo=UTC)
         (30, CreditBalance(Credit.from_int(80), RESET_AT), (80 / 30, RESET_AT)),
         (10, CreditBalance(Credit.zero(), RESET_AT), (0.0, RESET_AT)),
         (10, CreditBalance(Credit.from_int(80), None), (8.0, None)),
+        (0.5, CreditBalance(Credit.from_float(0.75), RESET_AT), (1.5, RESET_AT)),
     ],
-    ids=["no-cost", "zero-cost", "no-quota", "unlimited", "remaining", "fractional", "exhausted", "never-resets"],
+    ids=[
+        "no-rate",
+        "zero-rate",
+        "no-quota",
+        "unlimited",
+        "remaining",
+        "fractional",
+        "exhausted",
+        "never-resets",
+        "fractional-rate",
+    ],
 )
 def test_calculate_usage_hours(
-    cost: int | None,
+    rate: float | None,
     remaining_quota: CreditBalance | None,
     expected: tuple[float, datetime | None] | tuple[None, None],
 ) -> None:
-    """Remaining hours are the remaining credits divided by the hourly cost of the class."""
-    resource_class_cost = (
-        ResourceClassCostWithPool(resource_pool_id=1, resource_class_id=1, cost=Credit.from_int(cost))
-        if cost is not None
-        else None
-    )
-    assert ResourceUsageService.calculate_usage_hours(resource_class_cost, remaining_quota) == expected
+    """Remaining hours are the remaining credits divided by the credits per hour of the class."""
+    credit_rate = Credit.from_float(rate) if rate is not None else None
+    assert ResourceUsageService.calculate_usage_hours(credit_rate, remaining_quota) == expected
 
 
 @pytest.mark.parametrize(

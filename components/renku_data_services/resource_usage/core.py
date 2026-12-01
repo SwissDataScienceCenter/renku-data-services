@@ -17,7 +17,6 @@ from renku_data_services.resource_usage.model import (
     CreditBalance,
     CreditUsage,
     ResourceClassCost,
-    ResourceClassCostWithPool,
     ResourceDataFacade,
     ResourcePoolLimits,
     ResourcePoolUsageLimits,
@@ -264,22 +263,27 @@ class ResourceUsageService:
         remaining = min(candidates, key=lambda balance: balance.value) if candidates else None
         return UserQuota(remaining=remaining, weekly_usage=weekly_usage.value)
 
+    async def get_class_rates(self, resource_pool_id: int) -> dict[int, Credit]:
+        """Get the credits per hour of each resource class in a resource pool from the metering service.
+
+        Classes without a known rate are missing from the result, it is empty if there is no metering service.
+        """
+        if not self._metering_client:
+            return {}
+        return await self._metering_client.get_class_rates(resource_pool_id)
+
     @staticmethod
     def calculate_usage_hours(
-        resource_class_cost: ResourceClassCostWithPool | None,
+        rate: Credit | None,
         remaining_quota: CreditBalance | None,
     ) -> tuple[float, datetime | None] | tuple[None, None]:
         """Return the remaining hours for a resource class and when they reset.
 
-        If there is no cost for the class or no limit, (None, None) is returned.
+        The rate is the credits per hour of the class. If there is no rate for the class or no limit,
+        (None, None) is returned.
         """
-        if (
-            resource_class_cost is None
-            or resource_class_cost.cost.value <= 0
-            or remaining_quota is None
-            or remaining_quota.value.is_unlimited()
-        ):
+        if rate is None or rate.value <= 0 or remaining_quota is None or remaining_quota.value.is_unlimited():
             return None, None
 
-        remaining_hours = remaining_quota.value.value / resource_class_cost.cost.value
+        remaining_hours = remaining_quota.value.value / rate.value
         return remaining_hours, remaining_quota.expiry

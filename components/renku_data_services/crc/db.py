@@ -51,7 +51,7 @@ from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
 from renku_data_services.k8s.models import DeletePropagationPolicy, K8sPriorityClass
 from renku_data_services.resource_usage.core import ResourceUsageService
 from renku_data_services.resource_usage.db import ResourceRequestsRepo
-from renku_data_services.resource_usage.model import UserQuota
+from renku_data_services.resource_usage.model import Credit, UserQuota
 from renku_data_services.users.db import UserRepo
 from renku_data_services.utils.core import with_db_transaction
 
@@ -226,6 +226,19 @@ class ResourcePoolQueryRepository:
             logger.error(f"Error querying the user quota for resource pool {resource_pool_id}: {e}")
             return None
 
+    async def _get_class_rates(self, resource_pool_id: int) -> dict[int, Credit]:
+        """Get the hourly rates of the classes in a pool, or no rates if they cannot be determined.
+
+        NOTE: Like the user quota, failing to get the rates must not break listing resource pools or classes.
+        """
+        if self.resource_usage_service is None:
+            return {}
+        try:
+            return await self.resource_usage_service.get_class_rates(resource_pool_id)
+        except errors.ThirdPartyAPIError as e:
+            logger.error(f"Error querying the resource class rates for resource pool {resource_pool_id}: {e}")
+            return {}
+
     async def get_quota_ids(self) -> list[tuple[str, ClusterId]]:
         """Get the quota and cluster of every resource pool that has a quota."""
         async with self.session_maker() as session:
@@ -370,40 +383,71 @@ class ResourcePoolQueryRepository:
             rp: schemas.ResourcePoolORM
             for rp in res.scalars().all():
                 quota = await self.quotas_repo.get_quota(rp.quota, rp.get_cluster_id())
-                credits_used = None
-                remaining_quota = None
-                enforcement_enabled = any([c.quota_enforced for c in rp.classes])
-                # TODO: Enable resource usage reporting broadly when the resource usage
-                # tracking / queries are more performant.
-                if self.resource_usage_service and api_user.is_authenticated and enforcement_enabled:
-                    assert api_user.id is not None
-                    user_quota = await self._get_user_quota(rp.id, api_user.id)
-                    if user_quota is not None:
-                        credits_used = user_quota.weekly_usage
-                        remaining_quota = user_quota.remaining
-
+                user_quota = await self._get_user_quota_if_enforced(
+                    api_user, rp.id, any(c.quota_enforced for c in rp.classes)
+                )
+                credits_used = user_quota.weekly_usage if user_quota is not None else None
                 rp_model = rp.dump(quota, criteria, credits_used)
-
-                if self.resource_requests_repo and self.resource_usage_service:
-                    updated_classes = []
-                    for resource_class in rp_model.classes:
-                        resource_class_cost = await self.resource_requests_repo.find_resource_class_costs(
-                            rp.id, resource_class.id
-                        )
-                        usage_hours_remaining, usage_hours_reset_at = self.resource_usage_service.calculate_usage_hours(
-                            resource_class_cost, remaining_quota
-                        )
-                        updated_class = replace(
-                            resource_class,
-                            usage_hours_remaining=usage_hours_remaining,
-                            usage_hours_reset_at=usage_hours_reset_at,
-                        )
-                        updated_classes.append(updated_class)
-
-                    rp_model = replace(rp_model, classes=updated_classes)
-
+                rp_model = replace(rp_model, classes=await self._with_usage_hours(rp.id, rp_model.classes, user_quota))
                 output.append(rp_model)
             return output
+
+    async def _get_user_quota_if_enforced(
+        self, api_user: base_models.APIUser, resource_pool_id: int, enforcement_enabled: bool
+    ) -> UserQuota | None:
+        """Get the quota of the user in a pool, only if the pool enforces quotas and the user is logged in."""
+        # TODO: Enable resource usage reporting broadly when the resource usage
+        # tracking / queries are more performant.
+        if not self.resource_usage_service or not api_user.is_authenticated or not enforcement_enabled:
+            return None
+        assert api_user.id is not None
+        return await self._get_user_quota(resource_pool_id, api_user.id)
+
+    async def _with_usage_hours(
+        self, resource_pool_id: int, classes: list[models.ResourceClass], user_quota: UserQuota | None
+    ) -> list[models.ResourceClass]:
+        """Fill in the remaining usage hours, and when they reset, of each resource class in a pool.
+
+        The hourly rate of each class comes from the metering service.
+        """
+        if not self.resource_usage_service:
+            return classes
+        remaining_quota = user_quota.remaining if user_quota is not None else None
+        rates: dict[int, Credit] = {}
+        # NOTE: Only query the rates when there is a limit that they could be applied to
+        if remaining_quota is not None and not remaining_quota.value.is_unlimited():
+            rates = await self._get_class_rates(resource_pool_id)
+        updated_classes = []
+        for resource_class in classes:
+            usage_hours_remaining, usage_hours_reset_at = self.resource_usage_service.calculate_usage_hours(
+                rates.get(resource_class.id), remaining_quota
+            )
+            updated_classes.append(
+                replace(
+                    resource_class,
+                    usage_hours_remaining=usage_hours_remaining,
+                    usage_hours_reset_at=usage_hours_reset_at,
+                )
+            )
+        return updated_classes
+
+    async def get_classes_with_usage(
+        self, api_user: base_models.APIUser, resource_pool_id: int, name: str | None = None
+    ) -> list[models.ResourceClass]:
+        """Get the classes of a resource pool with the remaining usage hours of the user filled in.
+
+        Uses the same rules as listing resource pools: the hours are only set when the pool has a class
+        that enforces quotas, the user is logged in, the class has a cost and there is a limit.
+        """
+        # NOTE: Load all classes of the pool, quota enforcement is decided over the whole pool, not the filtered classes
+        pool_classes = await self.get_classes(api_user, resource_pool_id=resource_pool_id)
+        classes = [c for c in pool_classes if name is None or c.name == name]
+        if not classes:
+            return classes
+        user_quota = await self._get_user_quota_if_enforced(
+            api_user, resource_pool_id, any(c.quota_enforced for c in pool_classes)
+        )
+        return await self._with_usage_hours(resource_pool_id, classes, user_quota)
 
     async def get_classes(
         self,
@@ -631,6 +675,12 @@ class ResourcePoolRepository(_Base):
     ) -> list[models.ResourceClass]:
         """Get classes from the database."""
         return await self.__query_repository.get_classes(api_user, id, name, resource_pool_id)
+
+    async def get_classes_with_usage(
+        self, api_user: base_models.APIUser, resource_pool_id: int, name: str | None = None
+    ) -> list[models.ResourceClass]:
+        """Get the classes of a resource pool with the remaining usage hours of the user filled in."""
+        return await self.__query_repository.get_classes_with_usage(api_user, resource_pool_id, name)
 
     async def get_resource_class(self, api_user: base_models.APIUser, id: int) -> models.ResourceClass:
         """Get a specific resource class by its ID."""

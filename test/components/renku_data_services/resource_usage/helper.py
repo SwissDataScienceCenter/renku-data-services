@@ -128,6 +128,8 @@ class FakeMetering:
     def __init__(self) -> None:
         self.usage: dict[tuple[int, str], Credit] = {}
         self.pool_limits: dict[int, Credit] = {}
+        self.class_rates: dict[tuple[int, int], Credit] = {}
+        """Credits per hour per (resource pool, resource class)."""
         self.period_end = datetime(2100, 1, 1, tzinfo=UTC)
 
     def add_usage(self, resource_pool_id: int, user_id: str, credits: float) -> None:
@@ -178,3 +180,7 @@ class FakeMetering:
         if limit is None:
             return None
         return CreditUsage(limit, start=datetime.min.replace(tzinfo=UTC), end=self.period_end)
+
+    async def get_class_rates(self, resource_pool_id: int) -> dict[int, Credit]:
+        """Get the recorded credits per hour of the classes in a pool."""
+        return {cls: rate for (pool, cls), rate in self.class_rates.items() if pool == resource_pool_id}
