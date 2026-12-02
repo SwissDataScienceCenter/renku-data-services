@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
+from sqlalchemy.util.typing import resolve_name_to_real_class_name
 import yaml
 from authzed.api.v1 import AsyncClient
 from kubernetes import client as k8s_client
@@ -34,13 +36,13 @@ from renku_data_services.connected_services.db import ConnectedServicesRepositor
 from renku_data_services.connected_services.oauth_http import DefaultOAuthHttpClientFactory
 from renku_data_services.crc import models as rp_models
 from renku_data_services.crc.db import (
+    ClusterConfigFinder,
     ClusterRepository,
     MemberRepository,
     QuotaRepository,
     ResourceFlavorRepository,
     ResourcePoolRepository,
 )
-from renku_data_services.crc.remote_cluster import RemoteClusterSetup
 from renku_data_services.data_api.config import Config
 from renku_data_services.data_api.dependencies import DependencyManager
 from renku_data_services.data_connectors.db import DataConnectorRepository, DataConnectorSecretRepository
@@ -200,13 +202,13 @@ class TestDependencyManager(DependencyManager):
 
         default_kubeconfig = KubeConfigEnv()
         print(default_kubeconfig._kubeconfig)
-        cluster_repo = ClusterRepository(session_maker=config.db.async_session_maker)
+        cluster_config_finder = ClusterConfigFinder(config.db.async_session_maker)
         k8s_db_cache = K8sDbCache(config.db.async_session_maker)
         client = K8sClusterClientsPool(
             lambda: get_clusters(
                 kube_conf_root_dir=config.k8s_config_root,
                 default_kubeconfig=default_kubeconfig,
-                cluster_repo=cluster_repo,
+                cluster_repo=cluster_config_finder,
                 cache=k8s_db_cache,
                 kinds_to_cache=[AMALTHEA_SESSION_GVK, JUPYTER_SESSION_GVK, BUILD_RUN_GVK, TASK_RUN_GVK],
             ),
@@ -214,7 +216,9 @@ class TestDependencyManager(DependencyManager):
 
         job_client = DepositUploadJobClient(client)
         secret_client = K8sSecretClient(client)
-        remote_cluster_setup = RemoteClusterSetup(cluster_repo, client)
+
+        remote_ssh_setup = RemoteClusterSshSetup(client)
+        cluster_repo = ClusterRepository(session_maker=config.db.async_session_maker, remote_ssh_setup=remote_ssh_setup)
 
         shipwright_client = None
         gitrepositoriesrepository_class = GitRepositoriesRepository
@@ -225,7 +229,7 @@ class TestDependencyManager(DependencyManager):
                     lambda: get_clusters(
                         kube_conf_root_dir=config.k8s_config_root,
                         default_kubeconfig=default_kubeconfig,
-                        cluster_repo=cluster_repo,
+                        cluster_repo=cluster_config_finder,
                         cache=k8s_db_cache,
                         kinds_to_cache=[AMALTHEA_SESSION_GVK, JUPYTER_SESSION_GVK, BUILD_RUN_GVK, TASK_RUN_GVK],
                     ),
@@ -293,6 +297,7 @@ class TestDependencyManager(DependencyManager):
             authz=authz,
             resource_requests_repo=resource_requests_repo,
             member_repo=member_repo,
+            cluster_repository=cluster_repo,
         )
         resource_flavor_repo = ResourceFlavorRepository(
             session_maker=config.db.async_session_maker, quotas_repo=quota_repo
@@ -472,7 +477,7 @@ class TestDependencyManager(DependencyManager):
             data_connector_repo=data_connector_repo,
             data_connector_secret_repo=data_connector_secret_repo,
             cluster_repo=cluster_repo,
-            remote_cluster_setup=remote_cluster_setup,
+            remote_cluster_setup=remote_ssh_setup,
             data_source_repo=data_source_repo,
             image_check_repo=image_check_repo,
             metrics_repo=metrics_repo,
