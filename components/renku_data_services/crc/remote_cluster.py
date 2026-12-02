@@ -78,7 +78,6 @@ class RemoteClusterSshSetup:
         existing = await self.__k8s_client.get(secret)
         if existing is None or str(cluster_id) not in existing.manifest.get("data", {}):
             return
-        # A merge patch with a null value removes the key
         await self.__k8s_client.patch(secret, {"data": {str(cluster_id): None}})
 
     async def __identities_secret(self, string_data: dict[str, str] | None = None) -> K8sSecret:

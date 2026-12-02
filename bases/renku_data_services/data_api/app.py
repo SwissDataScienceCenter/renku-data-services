@@ -95,7 +95,6 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         url_prefix=url_prefix,
         ssh_key_repo=dm.ssh_key_repo,
         authenticator=dm.authenticator,
-        ssh_authorize=dm.ssh_authorize,
     )
     resource_pools_users = ResourcePoolUsersBP(
         name="resource_pool_users",
@@ -247,6 +246,7 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         resource_requests_repo=dm.resource_requests_repo,
         authz=dm.authz,
         ssh_proxy_config=dm.config.ssh_proxy_config,
+        ssh_authorize=dm.ssh_authorize,
     )
     platform_config = PlatformConfigBP(
         name="platform_config",

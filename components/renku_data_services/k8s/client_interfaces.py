@@ -6,6 +6,7 @@ from collections.abc import AsyncIterable, AsyncIterator
 from typing import Protocol
 
 from kr8s import ServerError
+
 from renku_data_services.app_config import logging
 from renku_data_services.k8s.constants import ClusterId
 from renku_data_services.k8s.models import (
