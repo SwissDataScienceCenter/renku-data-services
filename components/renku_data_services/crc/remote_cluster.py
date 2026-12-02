@@ -1,0 +1,144 @@
+"""Setting up remote clusters for ssh access."""
+
+from typing import Final
+
+from box import Box
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
+
+from renku_data_services.app_config import logging
+from renku_data_services.base_models import APIUser
+from renku_data_services.crc import models
+from renku_data_services.errors import errors
+from renku_data_services.k8s.clients import K8sClusterClientsPool
+from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
+from renku_data_services.k8s.models import K8sSecret
+from renku_data_services.users.core import fingerprint_ssh_public_key
+
+logger = logging.getLogger(__file__)
+
+auth_key_secret_name: Final[str] = "renku-ssh-identities"
+
+
+class RemoteClusterSshSetup:
+    """Registers remote clusters and prepares what is needed to connect to them, such as SSH keys."""
+
+    def __init__(self, k8s_client: K8sClusterClientsPool) -> None:
+        self.__k8s_client = k8s_client
+
+    async def setup_remote_cluster(
+        self, id: ClusterId, model: models.SshSettings
+    ) -> tuple[models.SshSettings, models.SshKeyPair]:
+        """Generate a ssh keypair and store the private part in k8s to the given cluster id.
+
+        Returns the updated ssh settings and the generated SSH keypair.
+        """
+
+        logger.debug(f"Setting up remote cluster from settings: {model}")
+
+        kpair = generate_ssh_keypair("main-renku")
+        pfp = fingerprint_ssh_public_key(kpair.public_part)
+        if pfp is None:
+            raise errors.ProgrammingError(message="Can't derive fingerprint from generated openssh key")
+
+        model = model.with_auth_key_fingerprint(pfp)
+        await self._enable_ssh_remote_cluster(id, kpair)
+
+        return model, kpair
+
+    async def delete_remote_cluster_key(self, user: APIUser, cluster_id: ClusterId) -> None:
+        """Remove its ssh private key from the identities secret."""
+        if not user.is_admin:
+            raise errors.ForbiddenError(message="You do not have the required permissions for this operation.")
+
+        await self.__remove_auth_key(cluster_id)
+
+    async def _enable_ssh_remote_cluster(self, remote_cluster_id: ClusterId, kpair: models.SshKeyPair) -> None:
+        """Enable ssh for the remote cluster.
+
+        The private part of the given keypair is used to connect to the
+        remote cluster's ssh service. The remote cluster needs to add the
+        public part to their authorized keys file.
+
+        The private key is stored in the secret named by
+        `auth_key_secret_name` in the namespace of the local (default)
+        cluster, under the key of the remote cluster id. The secret is
+        created if it does not exist; otherwise only this cluster's key is
+        added or replaced, keys of other clusters are left untouched.
+        """
+        string_data = {
+            str(remote_cluster_id): kpair.private_part,
+        }
+        secret = await self.__identities_secret(string_data)
+        await self.__k8s_client.create_or_patch(secret, {"stringData": string_data}, refresh=False)
+
+    async def __remove_auth_key(self, cluster_id: ClusterId) -> None:
+        """Remove the ssh private key of the given cluster from the identities secret."""
+        secret = await self.__identities_secret()
+        existing = await self.__k8s_client.get(secret)
+        if existing is None:
+            raise errors.ProgrammingError(message=f"The secret {auth_key_secret_name} does not exist on the cluster.")
+        if str(cluster_id) not in existing.manifest.get("data", {}):
+            return
+        await self.__k8s_client.patch(secret, {"data": {str(cluster_id): None}})
+
+    async def __identities_secret(self, string_data: dict[str, str] | None = None) -> K8sSecret:
+        """The secret in the local cluster holding one ssh private key per remote cluster id."""
+        cluster = await self.__k8s_client.cluster_by_id(DEFAULT_K8S_CLUSTER)
+        namespace = cluster.namespace
+        secret_name = auth_key_secret_name
+        return K8sSecret(
+            name=secret_name,
+            namespace=namespace,
+            cluster=cluster.id,
+            manifest=Box(
+                {
+                    "metadata": {"name": secret_name, "namespace": namespace},
+                    # Opaque: the ssh-auth type requires a single `ssh-privatekey` entry,
+                    # but this secret holds one private key per remote cluster id
+                    "type": "Opaque",
+                    "stringData": string_data or {},
+                }
+            ),
+        )
+
+
+def generate_ssh_keypair(comment: str | None = None) -> models.SshKeyPair:
+    """Return (private_key_openssh, public_key_openssh)."""
+    private_key = ed25519.Ed25519PrivateKey.generate()
+
+    private_openssh = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.OpenSSH,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode()
+
+    public_openssh = (
+        private_key.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.OpenSSH,
+            format=serialization.PublicFormat.OpenSSH,
+        )
+        .decode()
+    )
+
+    if comment:
+        public_openssh = f"{public_openssh} {comment}"
+
+    return models.SshKeyPair(private_part=private_openssh, public_part=public_openssh)
+
+
+def public_key_from_private(private_openssh: str, password: bytes | None = None, comment: str | None = None) -> str:
+    """Derive the OpenSSH public key line from an OpenSSH private key."""
+    private_key = serialization.load_ssh_private_key(private_openssh.encode(), password=password)
+
+    public_openssh = (
+        private_key.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.OpenSSH,
+            format=serialization.PublicFormat.OpenSSH,
+        )
+        .decode()
+    )
+
+    return f"{public_openssh} {comment}" if comment else public_openssh

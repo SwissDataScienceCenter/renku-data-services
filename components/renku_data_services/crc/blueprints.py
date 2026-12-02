@@ -42,6 +42,7 @@ from renku_data_services.crc.models import (
     ResourcePool,
     ResourcePoolMemberIdentifier,
 )
+from renku_data_services.k8s.constants import ClusterId
 from renku_data_services.users.db import UserRepo as KcUserRepo
 from renku_data_services.users.models import UserInfo
 
@@ -911,9 +912,12 @@ class ClustersBP(CustomBlueprint):
         @validate(json=apispec.Cluster)
         async def _handler(_request: Request, user: base_models.APIUser, body: apispec.Cluster) -> HTTPResponse:
             cluster = validate_cluster(body)
-            cluster = await self.repo.insert(user, cluster)
+            cluster, kpair = await self.repo.insert(user, cluster)
+            response = apispec.ClusterWithId.model_validate(cluster).model_copy(
+                update={"ssh_public_key": kpair.public_part if kpair else None}
+            )
 
-            return validated_json(apispec.ClusterWithId, cluster, status=201)
+            return validated_json(apispec.ClusterWithId, response, status=201)
 
         return "/clusters", ["POST"], _handler
 
@@ -967,7 +971,7 @@ class ClustersBP(CustomBlueprint):
         @authenticate(self.authenticator)
         @only_admins
         async def _handler(_request: Request, user: base_models.APIUser, cluster_id: ULID) -> HTTPResponse:
-            await self.repo.delete(user, cluster_id)
+            await self.repo.delete(user, ClusterId(cluster_id))
 
             return HTTPResponse(status=204)
 

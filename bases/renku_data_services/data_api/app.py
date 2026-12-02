@@ -116,7 +116,12 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         authenticator=dm.authenticator,
         kc_user_repo=dm.kc_user_repo,
     )
-    clusters = ClustersBP(name="clusters", url_prefix=url_prefix, repo=dm.cluster_repo, authenticator=dm.authenticator)
+    clusters = ClustersBP(
+        name="clusters",
+        url_prefix=url_prefix,
+        repo=dm.cluster_repo,
+        authenticator=dm.authenticator,
+    )
     storage_schema = StorageSchemaBP(
         name="storage_schema",
         url_prefix=url_prefix,
@@ -241,6 +246,7 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         resource_requests_repo=dm.resource_requests_repo,
         authz=dm.authz,
         ssh_proxy_config=dm.config.ssh_proxy_config,
+        ssh_authorize=dm.ssh_authorize,
     )
     platform_config = PlatformConfigBP(
         name="platform_config",
