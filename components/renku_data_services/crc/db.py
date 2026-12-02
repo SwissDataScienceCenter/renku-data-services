@@ -32,7 +32,11 @@ from renku_data_services.connected_services.models import ConnectionStatus
 from renku_data_services.connected_services.orm import OAuth2ClientORM, OAuth2ConnectionORM
 from renku_data_services.crc import models
 from renku_data_services.crc import orm as schemas
-from renku_data_services.crc.constants import PREEMPTIBLE_PRIORITY_VALUE, SESSION_PRIORITY_VALUE
+from renku_data_services.crc.constants import (
+    DEFAULT_SESSION_PRIORITY_CLASS,
+    PREEMPTIBLE_PRIORITY_VALUE,
+    SESSION_PRIORITY_VALUE,
+)
 from renku_data_services.crc.core import (
     calculate_usage_hours,
     validate_resource_class_update,
@@ -219,6 +223,12 @@ class ResourcePoolQueryRepository:
                 select(schemas.ResourcePoolORM).where(schemas.ResourcePoolORM.quota.is_not(None))
             )
             return [(rp.quota, rp.get_cluster_id()) for rp in res if rp.quota]
+
+    async def get_cluster_ids_without_quota(self) -> set[ClusterId]:
+        """Get the cluster of every resource pool that has no quota."""
+        async with self.session_maker() as session:
+            res = await session.scalars(select(schemas.ResourcePoolORM).where(schemas.ResourcePoolORM.quota.is_(None)))
+            return {rp.get_cluster_id() for rp in res}
 
     async def get_resource_pools(
         self, api_user: base_models.APIUser, id: int | None = None, name: Optional[str] = None
@@ -2188,10 +2198,10 @@ class QuotaRepository:
         if res_quota.manifest.to_dict().get("spec", {}).get("scopeSelector") != scope_selector:
             await self.rq_client.patch_resource_quota(quota_id, {"spec": {"scopeSelector": scope_selector}}, cluster_id)
 
-    def priority_class_name(self, resource_class: models.ResourceClass) -> str | None:
+    def priority_class_name(self, resource_class: models.ResourceClass) -> str:
         """Return the priority class for a session or a job in the resource class."""
         if not resource_class.quota:
-            return None
+            return DEFAULT_SESSION_PRIORITY_CLASS
         if resource_class.preemptible:
             return models.preemptible_priority_class_name(resource_class.quota)
         return resource_class.quota
@@ -2206,6 +2216,20 @@ class QuotaRepository:
                 value=PREEMPTIBLE_PRIORITY_VALUE,
                 preemption_policy="Never",
                 description="Renku resource quota priority class for preemptible resource classes",
+                labels={self._label_name: self._label_value},
+            )
+        )
+
+    async def ensure_default_priority_class(self, cluster_id: ClusterId) -> None:
+        """Create the priority class of resource pools without a quota if it is missing."""
+        await self._ensure_priority_class(
+            K8sPriorityClass.new(
+                name=DEFAULT_SESSION_PRIORITY_CLASS,
+                cluster=cluster_id,
+                global_default=False,
+                value=SESSION_PRIORITY_VALUE,
+                preemption_policy="PreemptLowerPriority",
+                description="Renku priority class for resource pools without a quota",
                 labels={self._label_name: self._label_value},
             )
         )
