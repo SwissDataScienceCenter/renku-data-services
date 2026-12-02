@@ -126,8 +126,7 @@ from renku_data_services.resource_usage.db import ResourceRequestsRepo
 from renku_data_services.session.config import BuildsConfig
 from renku_data_services.session.db import SessionRepository
 from renku_data_services.session.models import BuildParameters, Environment, FrontendVariant, SessionLauncher
-from renku_data_services.storage.db import ProjectStorageRepository
-from renku_data_services.storage.project_storage_k8s import ProjectStorageK8s
+from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.users.db import UserRepo
 from renku_data_services.utils.core import get_effective_quota
 
@@ -191,45 +190,54 @@ async def get_extra_containers(
     return SessionExtraResources(containers=conts)
 
 
-async def get_project_storage(
+async def get_project_storage_v2(
+    nb_config: NotebooksConfig,
     user: APIUser,
-    project_storage_k8s: ProjectStorageK8s,
-    project_storage_repo: ProjectStorageRepository,
+    project_storage_v2_repo: ProjectStorageV2Repository,
     project_id: ULID,
     storage_mount: PurePosixPath,
-    cluster: ClusterConnection,
+    session_cluster: ClusterConnection,
     authz: Authz,
 ) -> SessionExtraResources:
-    """If applicable, fetch the project storage and return it as SessionExtras."""
-    project_storage = await project_storage_repo.get_storage_to(user, project_id)
-    if not project_storage:
-        logger.debug(f"Project {project_id} has no project storage.")
-        return SessionExtraResources()
-
-    pvc = await project_storage_k8s.get_or_create_volume(project_storage, cluster)
-
-    logger.debug(f"Configuring project storage for {project_id}: {project_storage}")
-    mount_path = project_storage.mount_path
-    if not mount_path.is_absolute():
-        mount_path = storage_mount / mount_path
-
-    mount_name = f"ps-{project_id}-0".lower()
-    can_write = await authz.has_permission(user, ResourceType.project, project_id, Scope.WRITE)
-    return SessionExtraResources(
-        volume_mounts=[
-            ExtraVolumeMount(
-                mountPath=mount_path.as_posix(),
-                name=mount_name,
-                readOnly=not can_write,
+    """Return SessionExtras corresponding to the project storage v2 if it exists."""
+    try:
+        storage = await project_storage_v2_repo.handle_project_storage_for_session(
+            k8s_client=nb_config.k8s_v2_client,
+            user=user,
+            project_id=project_id,
+            expected_cluster_id=session_cluster.id,
+        )
+        if storage is None:
+            return SessionExtraResources()
+        if not storage.k8s_pvc_name:
+            raise errors.ProgrammingError(
+                message=f"Project storage with ID '{str(storage.id)}' does not have a backing PVC."
             )
-        ],
-        volumes=[
-            ExtraVolume(
-                name=mount_name,
-                persistentVolumeClaim=PersistentVolumeClaim(claimName=pvc.name),
-            )
-        ],
-    )
+        logger.debug(f"Configuring project storage for {project_id}: {storage}")
+        mount_path = storage.mount_path
+        if not mount_path.is_absolute():
+            mount_path = storage_mount / mount_path
+
+        volume_name = "project-storage"
+        can_write = await authz.has_permission(user, ResourceType.project, project_id, Scope.WRITE)
+        return SessionExtraResources(
+            volume_mounts=[
+                ExtraVolumeMount(
+                    mountPath=mount_path.as_posix(),
+                    name=volume_name,
+                    readOnly=not can_write,
+                )
+            ],
+            volumes=[
+                ExtraVolume(
+                    name=volume_name,
+                    persistentVolumeClaim=PersistentVolumeClaim(claimName=storage.k8s_pvc_name),
+                )
+            ],
+        )
+    except Exception as err:
+        logger.error(f"Could not handle project storage for project '{project_id}': {err}")
+    return SessionExtraResources()
 
 
 async def get_auth_secret_authenticated(
@@ -1012,7 +1020,7 @@ async def start_session(
     data_connector_secret_repo: DataConnectorSecretRepository,
     project_repo: ProjectRepository,
     project_session_secret_repo: ProjectSessionSecretRepository,
-    project_storage_repo: ProjectStorageRepository,
+    project_storage_v2_repo: ProjectStorageV2Repository,
     rp_repo: ResourcePoolRepository,
     session_repo: SessionRepository,
     user_repo: UserRepo,
@@ -1152,13 +1160,19 @@ async def start_session(
         await get_extra_containers(nb_config, server_name, user, repositories, git_providers, internal_token_mint)
     )
 
-    # project storage
-    project_storage_k8s = ProjectStorageK8s(nb_config.k8s_v2_client)
-    session_extras = session_extras.concat(
-        await get_project_storage(
-            user, project_storage_k8s, project_storage_repo, project.id, storage_mount, cluster, authz
+    # Handle project storage
+    if session_location == SessionLocation.local:
+        session_extras = session_extras.concat(
+            await get_project_storage_v2(
+                nb_config=nb_config,
+                user=user,
+                project_storage_v2_repo=project_storage_v2_repo,
+                project_id=project.id,
+                storage_mount=storage_mount,
+                session_cluster=cluster,
+                authz=authz,
+            )
         )
-    )
 
     # Cluster settings (ingress, storage class, etc)
     cluster_settings: ClusterSettings
@@ -1408,7 +1422,7 @@ async def patch_session(
     internal_token_mint: RenkuSelfTokenMint,
     resource_usage_service: ResourceUsageService,
     resource_requests_repo: ResourceRequestsRepo,
-    project_storage_repo: ProjectStorageRepository,
+    project_storage_v2_repo: ProjectStorageV2Repository,
     authz: Authz,
     ssh_proxy_config: SshProxyConfig,
 ) -> AmaltheaSessionV1Alpha1:
@@ -1421,6 +1435,9 @@ async def patch_session(
     patch = AmaltheaSessionV1Alpha1Patch(spec=AmaltheaSessionV1Alpha1SpecPatch())
     is_getting_hibernated: bool = False
     is_being_resumed: bool = False
+    session_location = (
+        SessionLocation.remote if session.spec.location == SessionLocation.remote else SessionLocation.local
+    )
     session_type = SessionType.from_amalthea(session.spec.sessionType)
 
     # Hibernation
@@ -1633,22 +1650,24 @@ async def patch_session(
     if session_type.is_non_interactive:
         session_extras = session_extras.extra_container_as_sidecars()
 
-    # When resuming, we need to check for a project storage and disable it if it has been removed
+    # Handle project storage
     remove_mounts: list[str] | None = None
-    if is_being_resumed:
-        storage_db = await project_storage_repo.get_storage_to(user, project.id)
-        if storage_db is None:
-            logger.debug(f"Removing project storage mounts on project {project.id}")
-            remove_mounts = [f"ps-{project.id}-0".lower()]
+    if session_location == SessionLocation.local and is_being_resumed:
+        storage_extras = await get_project_storage_v2(
+            nb_config=nb_config,
+            user=user,
+            project_storage_v2_repo=project_storage_v2_repo,
+            project_id=project.id,
+            storage_mount=storage_mount,
+            session_cluster=cluster,
+            authz=authz,
+        )
+        # Remove the "project-storage" volume and mount if needed
+        if not storage_extras.volumes:
+            logger.debug(f"Removing project storage volume on project {str(project.id)}.")
+            remove_mounts = ["project-storage"]
         else:
-            # but if a project storage has been added, we need to add it to the resumed session
-            logger.debug(f"Adding storage to resumed session for project {project.id}")
-            project_storage_k8s = ProjectStorageK8s(nb_config.k8s_v2_client)
-            session_extras = session_extras.concat(
-                await get_project_storage(
-                    user, project_storage_k8s, project_storage_repo, project.id, storage_mount, cluster, authz
-                )
-            )
+            session_extras = session_extras.concat(storage_extras)
 
     # Construct session patch
     patch.spec.extraContainers = _make_patch_spec_list(

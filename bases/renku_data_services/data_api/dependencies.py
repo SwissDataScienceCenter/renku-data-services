@@ -94,8 +94,7 @@ from renku_data_services.secrets.db import LowLevelUserSecretsRepo, UserSecretsR
 from renku_data_services.session.constants import BUILD_RUN_GVK, TASK_RUN_GVK
 from renku_data_services.session.db import SessionRepository
 from renku_data_services.session.k8s_client import ShipwrightClient
-from renku_data_services.storage.db import ProjectStorageRepository, ProjectStorageV2Repository
-from renku_data_services.storage.project_storage_k8s import ProjectStorageK8s
+from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.storage.rclone import RCloneValidator
 from renku_data_services.users.db import SSHKeyRepository, UserPreferencesRepository
 from renku_data_services.users.db import UserRepo as KcUserRepo
@@ -201,8 +200,6 @@ class DependencyManager:
     secret_client: K8sSecretClient
     internal_token_mint: RenkuSelfTokenMint
     internal_scope_verifier: ScopeVerifier
-    project_storage_k8s: ProjectStorageK8s
-    project_storage_repo: ProjectStorageRepository
     storage_flavor_repo: StorageFlavorRepository
     storage_quota_repo: StorageQuotaRepository
     project_storage_v2_repo: ProjectStorageV2Repository
@@ -403,14 +400,6 @@ class DependencyManager:
         resource_flavor_repo = ResourceFlavorRepository(
             session_maker=config.db.async_session_maker, quotas_repo=quota_repo
         )
-        project_storage_k8s = ProjectStorageK8s(config.nb_config.k8s_v2_client)
-        project_storage_repo = ProjectStorageRepository(
-            session_maker=config.db.async_session_maker,
-            authz=authz,
-            project_repo=project_repo,
-            group_repo=group_repo,
-            project_storage_config=config.project_storage_config,
-        )
         reprovisioning_repo = ReprovisioningRepository(session_maker=config.db.async_session_maker)
 
         git_repositories_repo = GitRepositoriesRepository(
@@ -543,6 +532,7 @@ class DependencyManager:
             authz=authz,
         )
         project_storage_v2_repo = ProjectStorageV2Repository(
+            session_maker=config.db.async_session_maker,
             storage_quota_repo=storage_quota_repo,
             authz=authz,
         )
@@ -604,8 +594,6 @@ class DependencyManager:
             secret_client=secret_client,
             internal_token_mint=internal_token_mint,
             internal_scope_verifier=internal_scope_verifier,
-            project_storage_k8s=project_storage_k8s,
-            project_storage_repo=project_storage_repo,
             storage_flavor_repo=storage_flavor_repo,
             storage_quota_repo=storage_quota_repo,
             project_storage_v2_repo=project_storage_v2_repo,
