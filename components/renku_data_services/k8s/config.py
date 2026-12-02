@@ -2,12 +2,12 @@
 
 import os
 from collections.abc import AsyncGenerator, AsyncIterable, Awaitable
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 import aiofiles
 import kr8s
 import yaml
-from attr import dataclass
 from ulid import ULID
 
 from renku_data_services.app_config import logging

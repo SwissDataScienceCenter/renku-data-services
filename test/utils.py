@@ -11,8 +11,6 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
-from sqlalchemy.util.typing import resolve_name_to_real_class_name
 import yaml
 from authzed.api.v1 import AsyncClient
 from kubernetes import client as k8s_client
@@ -43,6 +41,7 @@ from renku_data_services.crc.db import (
     ResourceFlavorRepository,
     ResourcePoolRepository,
 )
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.data_api.config import Config
 from renku_data_services.data_api.dependencies import DependencyManager
 from renku_data_services.data_connectors.db import DataConnectorRepository, DataConnectorSecretRepository
