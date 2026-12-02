@@ -933,16 +933,12 @@ async def get_mount_work_dir(
     return storage_mount, work_dir
 
 
-def ssh_proxy_session_extras(
-    ssh_config: SshProxyConfig, storage_mount: PurePosixPath, build_parameters: BuildParameters | None
-) -> SessionExtraResources:
+def ssh_proxy_session_extras(ssh_config: SshProxyConfig, storage_mount: PurePosixPath) -> SessionExtraResources:
     """Volumes and mounts delivering the proxy-to-session keys to a session.
 
     Only ssh frontends are reached by the proxy; every other session must not get the keys.
     The two secrets are created once by the Helm keygen job; data-services only mounts them here.
     """
-    if session_has_http_frontend(build_parameters):
-        return SessionExtraResources()
     if not ssh_config.enabled:
         return SessionExtraResources()
 
@@ -1082,8 +1078,9 @@ async def start_session(
         resource_class = resource_pool.get_resource_class(resource_class_id)
         if not resource_class or not resource_class.id:
             raise errors.MissingResourceError(message=f"The resource class with ID {resource_class_id} does not exist.")
-    await nb_config.crc_validator.validate_class_storage(user, resource_class.id, launch_request.disk_storage)
-    disk_storage = launch_request.disk_storage or resource_class.default_storage
+    # Determine disk storage: the disk storage can be overwritten at the user's request
+    disk_storage = launch_request.disk_storage or launcher.disk_storage or resource_class.default_storage
+    await nb_config.crc_validator.validate_class_storage(user, resource_class.id, disk_storage)
 
     # NOTE: Refuse to start if the user is over quota and the resource class enforces it
     if user.id and resource_pool.id and resource_class.quota_enforced:
@@ -1101,10 +1098,8 @@ async def start_session(
     image = environment.container_image
     storage_mount, work_dir = await get_mount_work_dir(user, environment, image_check_repo)
     secrets_mount_directory = storage_mount / project.secrets_mount_directory
-    session_secrets = await project_session_secret_repo.get_all_session_secrets_from_project(
-        user=user, project_id=project.id
-    )
-    data_connectors_stream = data_connector_secret_repo.get_data_connectors_with_secrets(user, project.id)
+    session_secrets = await session_repo.get_all_session_secrets_from_launcher(user=user, launcher=launcher)
+    data_connectors_stream = data_connector_secret_repo.get_data_connectors_with_secrets(user, project.id, launcher.id)
     git_providers = await git_provider_helper.get_providers(user=user)
     repositories = repositories_from_project(project, git_providers)
 
@@ -1117,13 +1112,14 @@ async def start_session(
             secrets_mount_directory=secrets_mount_directory.as_posix(),
             k8s_secret_name=f"{server_name}-secrets",
             session_secrets=session_secrets,
+            uid=environment.uid,
+            gid=environment.gid,
         )
     )
 
     # Proxy-to-session (hop 2) keys, created once by the Helm keygen job
-    session_extras = session_extras.concat(
-        ssh_proxy_session_extras(ssh_proxy_config, storage_mount, launcher.environment.build_parameters)
-    )
+    if not session_has_http_frontend(launcher.environment.build_parameters):
+        session_extras = session_extras.concat(ssh_proxy_session_extras(ssh_proxy_config, storage_mount))
 
     # Data connectors
     session_extras = session_extras.concat(
@@ -1181,13 +1177,6 @@ async def start_session(
     service_account_name = cluster_settings.service_account_name
 
     ui_path = f"{ingress_config.url_path}/{environment.default_url.lstrip('/')}" if session_type.is_interactive else ""
-    if (
-        launcher.environment.build_parameters
-        and launcher.environment.build_parameters.frontend_variant.lower() == "ssh"
-    ):
-        ui_path = f"ssh://{server_name}@{ssh_proxy_config.hostname}"
-        if ssh_proxy_config.port != 22:
-            ui_path += f":{ssh_proxy_config.port}"
 
     # Annotations
     annotations: dict[str, str] = {
@@ -1424,7 +1413,6 @@ async def patch_session(
     resource_requests_repo: ResourceRequestsRepo,
     project_storage_repo: ProjectStorageRepository,
     authz: Authz,
-    cluster_repo: ClusterRepository,
     ssh_proxy_config: SshProxyConfig,
 ) -> AmaltheaSessionV1Alpha1:
     """Patch an Amalthea session."""
@@ -1498,7 +1486,7 @@ async def patch_session(
         # Affinities
         patch.spec.affinity = node_affinity_patch_from_resource_class(rc, nb_config.sessions.affinity_model)
         # Priority class
-        patch.spec.priorityClassName = rp_repo.quotas_repo.priority_class_name(rc) or RESET
+        patch.spec.priorityClassName = rp_repo.quotas_repo.priority_class_name(rc)
         # Service account name
         if rp.cluster is not None:
             patch.spec.service_account_name = (
@@ -1517,10 +1505,6 @@ async def patch_session(
         labels["renku.io/preemptible"] = str(rc.preemptible).lower()
 
     launcher = await session_repo.get_launcher(user, session.launcher_id)
-    if launcher.environment.build_parameters:
-        labels["renku.io/frontend-variant"] = launcher.environment.build_parameters.frontend_variant
-    else:
-        labels.pop("renku.io/frontend-variant", None)
 
     if not patch.metadata:
         patch.metadata = AmaltheaSessionV1Alpha1MetadataPatch()
@@ -1573,10 +1557,8 @@ async def patch_session(
     environment = launcher.environment
     storage_mount, work_dir = await get_mount_work_dir(user, environment, image_check_repo)
     secrets_mount_directory = storage_mount / project.secrets_mount_directory
-    session_secrets = await project_session_secret_repo.get_all_session_secrets_from_project(
-        user=user, project_id=project.id
-    )
-    data_connectors_stream = data_connector_secret_repo.get_data_connectors_with_secrets(user, project.id)
+    session_secrets = await session_repo.get_all_session_secrets_from_launcher(user=user, launcher=launcher)
+    data_connectors_stream = data_connector_secret_repo.get_data_connectors_with_secrets(user, project.id, launcher.id)
     git_providers = await git_provider_helper.get_providers(user=user)
     repositories = repositories_from_project(project, git_providers)
 
@@ -1589,44 +1571,14 @@ async def patch_session(
             secrets_mount_directory=secrets_mount_directory.as_posix(),
             k8s_secret_name=f"{server_name}-secrets",
             session_secrets=session_secrets,
+            uid=environment.uid,
+            gid=environment.gid,
         )
     )
 
     # Proxy-to-session (hop 2) keys, created once by the Helm keygen job
-    session_extras = session_extras.concat(
-        ssh_proxy_session_extras(ssh_proxy_config, storage_mount, launcher.environment.build_parameters)
-    )
-
-    cluster_settings: ClusterSettings
-    try:
-        cluster_settings = await cluster_repo.select(cluster.id)
-    except errors.MissingResourceError:
-        # Fallback to global, main cluster parameters
-        cluster_settings = nb_config.local_cluster_settings()
-    ingress_config = SessionIngress(server_name=server_name, cluster_settings=cluster_settings)
-    has_http_frontend = session_has_http_frontend(launcher.environment.build_parameters)
-    # Handle ingress and authentication
-    if session_type.is_interactive and has_http_frontend:
-        patch.spec.ingress = ingress_config.get_k8s_ingress()
-        authentication, auth_secret = await _get_authentication(
-            request, user, launcher, nb_config, server_name, ingress_config
-        )
-        if not authentication or not auth_secret:
-            raise errors.ProgrammingError(
-                message="Cannot define the authentication specification when patching an interactive session "
-                "with HTTP frontend."
-            )
-        patch.spec.authentication = authentication
-        if auth_secret:
-            session_extras = session_extras.concat(
-                SessionExtraResources(
-                    secrets=[auth_secret],
-                    volumes=[auth_secret.volume] if auth_secret.volume else [],
-                )
-            )
-    else:
-        patch.spec.ingress = RESET
-        patch.spec.authentication = RESET
+    if session.likely_ssh():
+        session_extras = session_extras.concat(ssh_proxy_session_extras(ssh_proxy_config, storage_mount))
 
     # Data connectors: skip
     # TODO: How can we patch data connectors? Should we even patch them?

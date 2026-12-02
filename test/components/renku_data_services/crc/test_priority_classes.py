@@ -5,7 +5,11 @@ from typing import Any
 from box import Box
 
 from renku_data_services.crc import models
-from renku_data_services.crc.constants import PREEMPTIBLE_PRIORITY_VALUE, SESSION_PRIORITY_VALUE
+from renku_data_services.crc.constants import (
+    DEFAULT_SESSION_PRIORITY_CLASS,
+    PREEMPTIBLE_PRIORITY_VALUE,
+    SESSION_PRIORITY_VALUE,
+)
 from renku_data_services.crc.db import QuotaRepository
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
 from renku_data_services.k8s.models import DeletePropagationPolicy, K8sObjectMeta, K8sPriorityClass, K8sResourceQuota
@@ -134,7 +138,20 @@ async def test_delete_quota_deletes_both_priority_classes() -> None:
 
 def test_priority_class_name() -> None:
     repo, _, _ = _repo()
-    assert repo.priority_class_name(_resource_class(None, False)) is None
-    assert repo.priority_class_name(_resource_class(None, True)) is None
+    assert repo.priority_class_name(_resource_class(None, False)) == DEFAULT_SESSION_PRIORITY_CLASS
+    assert repo.priority_class_name(_resource_class(None, True)) == DEFAULT_SESSION_PRIORITY_CLASS
     assert repo.priority_class_name(_resource_class("q1", False)) == "q1"
     assert repo.priority_class_name(_resource_class("q1", True)) == "q1-preemptible"
+
+
+async def test_ensure_default_priority_class() -> None:
+    repo, _, pc_client = _repo()
+
+    await repo.ensure_default_priority_class(DEFAULT_K8S_CLUSTER)
+    await repo.ensure_default_priority_class(DEFAULT_K8S_CLUSTER)
+
+    pc = pc_client.classes[DEFAULT_SESSION_PRIORITY_CLASS].manifest
+    assert pc.value == SESSION_PRIORITY_VALUE
+    assert pc.preemptionPolicy == "PreemptLowerPriority"
+    assert pc.globalDefault is False
+    assert pc_client.deleted == []
