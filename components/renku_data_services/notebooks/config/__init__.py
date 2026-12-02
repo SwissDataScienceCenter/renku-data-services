@@ -10,8 +10,9 @@ import kr8s
 from renku_data_services.authz.authz import Authz
 from renku_data_services.authz.config import AuthzConfig
 from renku_data_services.base_models import APIUser
-from renku_data_services.crc.db import ClusterRepository, QuotaRepository, ResourcePoolRepository
+from renku_data_services.crc.db import ClusterConfigFinder, ClusterRepository, QuotaRepository, ResourcePoolRepository
 from renku_data_services.crc.models import ClusterSettings, ResourceClass, SessionProtocol
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.db_config.config import DBConfig
 from renku_data_services.errors import errors
 from renku_data_services.k8s.clients import (
@@ -171,13 +172,13 @@ class NotebooksConfig:
 
         k8s_config = _K8sConfig.from_env()
         k8s_db_cache = K8sDbCache(db_config.async_session_maker)
-        cluster_rp = ClusterRepository(db_config.async_session_maker)
 
+        cluster_config_finder = ClusterConfigFinder(db_config.async_session_maker)
         client = K8sClusterClientsPool(
             lambda: get_clusters(
                 kube_conf_root_dir=kube_config_root,
                 default_kubeconfig=default_kubeconfig,
-                cluster_repo=cluster_rp,
+                cluster_repo=cluster_config_finder,
                 cache=k8s_db_cache,
                 kinds_to_cache=[AMALTHEA_SESSION_GVK, BUILD_RUN_GVK, TASK_RUN_GVK],
             )
@@ -185,8 +186,13 @@ class NotebooksConfig:
         secrets_client = K8sSecretClient(client)
 
         authz = Authz(authz_config)
+        remote_ssh_setup = RemoteClusterSshSetup(client)
+        cluster_rp = ClusterRepository(db_config.async_session_maker, remote_ssh_setup)
+
         quota_repo = QuotaRepository(K8sResourceQuotaClient(client), K8sPriorityClassClient(client))
-        rp_repo = ResourcePoolRepository(db_config.async_session_maker, quota_repo, authz=authz)
+        rp_repo = ResourcePoolRepository(
+            db_config.async_session_maker, quota_repo, authz=authz, cluster_repository=cluster_rp
+        )
         crc_validator = CRCValidator(rp_repo)
         k8s_v2_client = NotebookK8sClient(
             client=client,
