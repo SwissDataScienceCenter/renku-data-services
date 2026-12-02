@@ -56,26 +56,21 @@ class RemoteClusterSshSetup:
     async def _enable_ssh_remote_cluster(self, remote_cluster_id: ClusterId, kpair: models.SshKeyPair) -> None:
         """Enable ssh for the remote cluster.
 
-        It generates a ssh keypair that will be used to connect to the
+        The private part of the given keypair is used to connect to the
         remote cluster's ssh service. The remote cluster needs to add the
         public part to their authorized keys file.
 
-        The keypair is stored in the secret named by
-        `auth_key_secret_name` in the namespace of the
-        local (default) cluster. An existing secret is overwritten. The
-        generated keypair is returned so that the public part can be
-        handed to the remote cluster.
+        The private key is stored in the secret named by
+        `auth_key_secret_name` in the namespace of the local (default)
+        cluster, under the key of the remote cluster id. The secret is
+        created if it does not exist; otherwise only this cluster's key is
+        added or replaced, keys of other clusters are left untouched.
         """
         string_data = {
             str(remote_cluster_id): kpair.private_part,
         }
         secret = await self.__identities_secret(string_data)
-
-        existing = await self.__k8s_client.get(secret)
-        if existing is None:
-            await self.__k8s_client.create(secret, refresh=False)
-        else:
-            await self.__k8s_client.patch(secret, {"stringData": string_data})
+        await self.__k8s_client.create_or_patch(secret, {"stringData": string_data}, refresh=False)
 
     async def __remove_auth_key(self, cluster_id: ClusterId) -> None:
         """Remove the ssh private key of the given cluster from the identities secret."""

@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import AsyncIterable, AsyncIterator
 from typing import Protocol
 
+from kr8s import ServerError
+from renku_data_services.app_config import logging
 from renku_data_services.k8s.constants import ClusterId
 from renku_data_services.k8s.models import (
     DeletePropagationPolicy,
@@ -17,6 +19,8 @@ from renku_data_services.k8s.models import (
     K8sResourceQuota,
     K8sSecret,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ResourceQuotaClient(Protocol):
@@ -100,6 +104,25 @@ class K8sClient(Protocol):
         If the patch is a dictionary then it is considered to be a rfc7386 json merge patch.
         """
         ...
+
+    async def create_or_patch(self, obj_create: K8sObject, obj_patch: K8sPatches, refresh: bool) -> K8sObject:
+        """Create and on a 409 error, do a patch.
+
+        This is an upsert operation where the later one wins.
+        """
+        # NOTE: For kinds cached by `K8sCachedClusterClient`: a
+        # failing create will delete the object from the cache and
+        # only the subsequent patch will bring it back. The time in
+        # between, readers see it as missing.
+        try:
+            result = await self.create(obj_create, refresh)
+        except ServerError as e:
+            if e.response is None or e.response.status_code != 409:
+                raise
+            # NOTE: If the response code is 409, it means that the object already exists
+            logger.debug(f"Patching object {obj_create.namespace}/{obj_create.name} on conflict")
+            result = await self.patch(obj_create, obj_patch)
+        return result
 
     async def delete(
         self, meta: K8sObjectMeta, propagation_policy: DeletePropagationPolicy = DeletePropagationPolicy.foreground
