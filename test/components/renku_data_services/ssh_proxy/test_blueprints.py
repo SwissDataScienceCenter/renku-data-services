@@ -3,12 +3,12 @@ from collections.abc import AsyncIterator
 
 import pytest_asyncio
 from box import Box
-from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from sanic import Sanic
 
 from renku_data_services.base_api.error_handler import CustomErrorHandler
 from renku_data_services.base_models.core import AuthenticatedAPIUser
 from renku_data_services.crc.db import ClusterRepository
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER
 from renku_data_services.k8s.db import K8sDbCache
 from renku_data_services.k8s.models import K8sObject, K8sObjectFilter
