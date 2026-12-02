@@ -76,7 +76,9 @@ class RemoteClusterSshSetup:
         """Remove the ssh private key of the given cluster from the identities secret."""
         secret = await self.__identities_secret()
         existing = await self.__k8s_client.get(secret)
-        if existing is None or str(cluster_id) not in existing.manifest.get("data", {}):
+        if existing is None:
+            raise errors.ProgrammingError(message=f"The secret {auth_key_secret_name} does not exist on the cluster.")
+        if str(cluster_id) not in existing.manifest.get("data", {}):
             return
         await self.__k8s_client.patch(secret, {"data": {str(cluster_id): None}})
 

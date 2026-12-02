@@ -28,12 +28,13 @@ class SSHSessionAuthorize:
 
         fp = fingerprint_ssh_public_key(public_key)
         if fp is None:
-            raise errors.ValidationError(message=f"Fingerprint could not be derived from pub key: {public_key}")
+            logger.warning(f"Invalid public key from remote cluster, fingerprint could not be derived: {public_key}")
+            raise errors.MissingResourceError()
 
         cluster = await self.__cluster_repo.find_by_fingerprint(fp)
         if cluster is None:
             logger.debug(f"No cluster found for fingerprint: {fp}")
-            raise errors.MissingResourceError(message="The cluster does not exist.")
+            raise errors.MissingResourceError()
         logger.debug(f"Found cluster by pub key {fp}: {cluster.id}")
 
         session_filter = K8sObjectFilter(gvk=AMALTHEA_SESSION_GVK, name=session_id)
@@ -41,9 +42,7 @@ class SSHSessionAuthorize:
         sessions = [obj async for obj in self.__k8s_client.list(session_filter)]
         logger.debug(f"Found sessions: {len(sessions)}")
         if not sessions:
-            raise errors.MissingResourceError(
-                message=f"The session '{session_id}' does not exist or is not accessible."
-            )
+            raise errors.MissingResourceError()
 
         # For the remote cluster, we just return "default settings" as it already knows
         # how to connect to its own sessions.
