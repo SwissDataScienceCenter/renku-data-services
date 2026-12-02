@@ -584,7 +584,6 @@ class ProjectStorageV2Repository:
 
         session.add(storage_orm)
         await session.flush()
-        # await session.refresh(sq_orm)
         return storage_orm.dump()
 
     async def _get_project_orm_or_none(
