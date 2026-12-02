@@ -2518,6 +2518,8 @@ components:
           $ref: "#/components/schemas/RemoteConfigurationFirecrestSystemName"
         partition:
           $ref: "#/components/schemas/RemoteConfigurationFirecrestPartition"
+        required_env_variables:
+          $ref: "#/components/schemas/RemoteConfigurationRequiredEnvVariables"
       required:
         - kind
         - api_url
@@ -2555,6 +2557,39 @@ components:
       type: string
       description: The partition to use when submitting jobs
       example: "normal"
+    RemoteConfigurationRequiredEnvVariables:
+      type: array
+      description: |
+        Environment variables that session launchers should set in order to
+        start sessions on this resource pool (e.g. the account to bill jobs to).
+        Renku does not read these values, they are passed to the session as-is;
+        clients use this list to warn users before they start a session.
+      maxItems: 20
+      items:
+        $ref: "#/components/schemas/RemoteConfigurationRequiredEnvVariable"
+    RemoteConfigurationRequiredEnvVariable:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 256
+          pattern: "^[a-zA-Z_][a-zA-Z0-9_]*$"
+          example: "SLURM_ACCOUNT"
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: What value the user is expected to provide
+          example: "The project to bill the jobs to"
+        example:
+          type: string
+          maxLength: 256
+          description: An example value
+          example: "g123"
+      required:
+        - name
+        - description
     RemoteConfigurationRunai:
       type: object
       description: |
@@ -2609,6 +2644,8 @@ components:
           $ref: "#/components/schemas/RemoteConfigurationFirecrestSystemName"
         partition:
           $ref: "#/components/schemas/RemoteConfigurationFirecrestPartition"
+        required_env_variables:
+          $ref: "#/components/schemas/RemoteConfigurationRequiredEnvVariables"
     RemoteConfigurationRunaiPatch:
       type: object
       description: |

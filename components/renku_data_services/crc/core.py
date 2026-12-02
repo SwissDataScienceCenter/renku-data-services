@@ -569,6 +569,7 @@ def validate_resource_pool_update(existing: models.ResourcePool, update: models.
                 api_url=api_url,
                 system_name=system_name,
                 partition=update.remote.partition,
+                required_env_variables=update.remote.required_env_variables or (),
             )
         case (None, models.RemoteConfigurationRunaiPatch()):
             base_url = update.remote.base_url
@@ -591,6 +592,9 @@ def validate_resource_pool_update(existing: models.ResourcePool, update: models.
                 if update.remote.system_name is not None
                 else existing.remote.system_name,
                 partition=update.remote.partition if update.remote.partition is not None else existing.remote.partition,
+                required_env_variables=update.remote.required_env_variables
+                if update.remote.required_env_variables is not None
+                else existing.remote.required_env_variables,
             )
         case (models.RemoteConfigurationRunai(), models.RemoteConfigurationRunaiPatch()):
             remote = models.RemoteConfigurationRunai(
@@ -727,6 +731,7 @@ def validate_remote(
                 api_url=body.api_url,
                 system_name=body.system_name,
                 partition=body.partition,
+                required_env_variables=validate_remote_required_env_variables(body.required_env_variables) or (),
             )
         case (apispec.RemoteConfigurationRunai(), models.RemoteConfigurationKind.runai):
             validate_runai_base_url(body.base_url)
@@ -754,6 +759,8 @@ def validate_remote_put(
                 api_url=body.api_url,
                 system_name=body.system_name,
                 partition=body.partition,
+                # PUT replaces the whole remote, so an omitted list clears it
+                required_env_variables=validate_remote_required_env_variables(body.required_env_variables) or (),
             )
         case apispec.RemoteConfigurationRunai():
             remote = validate_remote(body=body)
@@ -783,6 +790,7 @@ def validate_remote_patch(
                 api_url=body.api_url,
                 system_name=body.system_name,
                 partition=body.partition,
+                required_env_variables=validate_remote_required_env_variables(body.required_env_variables),
             )
         case (apispec.RemoteConfigurationRunaiPatch(), models.RemoteConfigurationKind.runai):
             validate_runai_base_url(body.base_url)
@@ -794,6 +802,29 @@ def validate_remote_patch(
             raise errors.ValidationError(
                 message=f"The kind '{kind}' of remote configuration is not supported.", quiet=True
             )
+
+
+def validate_remote_required_env_variables(
+    body: list[apispec.RemoteConfigurationRequiredEnvVariable] | None,
+) -> tuple[models.RemoteRequiredEnvVariable, ...] | None:
+    """Validate the environment variables required by a remote resource pool."""
+    if body is None:
+        return None
+    names = [env.name for env in body]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise errors.ValidationError(
+            message=f"Duplicate names in 'remote.required_env_variables': {', '.join(duplicates)}."
+        )
+    reserved = sorted(name for name in names if name.upper().startswith("RENKU"))
+    if reserved:
+        raise errors.ValidationError(
+            message="Names starting with 'RENKU' are reserved and cannot be required: " + ", ".join(reserved) + "."
+        )
+    return tuple(
+        models.RemoteRequiredEnvVariable(name=env.name, description=env.description, example=env.example or None)
+        for env in body
+    )
 
 
 def validate_firecrest_api_url(url: str | None) -> None:

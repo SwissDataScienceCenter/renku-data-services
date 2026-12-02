@@ -7,6 +7,8 @@ from hypothesis import strategies as st
 from renku_data_services.base_models import RESET
 from renku_data_services.crc import apispec, models
 from renku_data_services.crc.core import (
+    validate_remote,
+    validate_remote_patch,
     validate_resource_class,
     validate_resource_class_patch_or_put,
     validate_resource_class_update,
@@ -517,3 +519,74 @@ def test_resource_class_models_have_no_kind_field():
     assert not hasattr(unsaved, "kind"), "UnsavedResourceClass should not have a kind field"
     assert not hasattr(patch, "kind"), "ResourceClassPatch should not have a kind field"
     assert not hasattr(patch_with_id, "kind"), "ResourceClassPatchWithId should not have a kind field"
+
+
+def _required_env(name: str = "SLURM_ACCOUNT") -> apispec.RemoteConfigurationRequiredEnvVariable:
+    return apispec.RemoteConfigurationRequiredEnvVariable(
+        name=name, description="The project to bill the jobs to", example="g123"
+    )
+
+
+def test_validate_remote_patch_keeps_or_replaces_required_env_variables() -> None:
+    """An omitted list keeps the current one, a provided list (even empty) replaces it."""
+    api_url = "https://firecrest.example.com"
+    omitted = validate_remote_patch(
+        apispec.RemoteConfigurationFirecrestPatch(kind="firecrest", api_url=api_url, partition="debug")
+    )
+    assert isinstance(omitted, models.RemoteConfigurationFirecrestPatch)
+    assert omitted.required_env_variables is None
+    assert "required_env_variables" not in omitted.to_dict()
+
+    cleared = validate_remote_patch(
+        apispec.RemoteConfigurationFirecrestPatch(kind="firecrest", api_url=api_url, required_env_variables=[])
+    )
+    assert isinstance(cleared, models.RemoteConfigurationFirecrestPatch)
+    assert cleared.to_dict()["required_env_variables"] == ()
+
+    replaced = validate_remote_patch(
+        apispec.RemoteConfigurationFirecrestPatch(
+            kind="firecrest", api_url=api_url, required_env_variables=[_required_env()]
+        )
+    )
+    assert isinstance(replaced, models.RemoteConfigurationFirecrestPatch)
+    assert replaced.required_env_variables == (
+        models.RemoteRequiredEnvVariable(
+            name="SLURM_ACCOUNT", description="The project to bill the jobs to", example="g123"
+        ),
+    )
+
+
+@pytest.mark.parametrize("names", [["SLURM_ACCOUNT", "SLURM_ACCOUNT"], ["RENKU_PROJECT"]])
+def test_validate_remote_rejects_invalid_required_env_variables(names: list[str]) -> None:
+    """Duplicate names and names reserved by Renku are rejected."""
+    with pytest.raises(errors.ValidationError):
+        validate_remote(
+            apispec.RemoteConfigurationFirecrest(
+                kind="firecrest",
+                api_url="https://firecrest.example.com",
+                system_name="eiger",
+                required_env_variables=[_required_env(name) for name in names],
+            )
+        )
+
+
+def test_remote_configuration_firecrest_round_trips_required_env_variables() -> None:
+    """The required environment variables survive the JSON column round trip."""
+    remote = validate_remote(
+        apispec.RemoteConfigurationFirecrest(
+            kind="firecrest",
+            api_url="https://firecrest.example.com",
+            system_name="eiger",
+            required_env_variables=[_required_env()],
+        )
+    )
+    assert isinstance(remote, models.RemoteConfigurationFirecrest)
+    assert models.RemoteConfigurationFirecrest.from_dict(remote.to_dict()) == remote
+    # Pools stored before this field existed still load
+    legacy = {"kind": "firecrest", "api_url": "https://firecrest.example.com", "system_name": "eiger"}
+    assert models.RemoteConfigurationFirecrest.from_dict(legacy).required_env_variables == ()
+    # The model is serialized into the API response
+    dumped = apispec.RemoteConfigurationFirecrest.model_validate(remote).model_dump(mode="json")
+    assert dumped["required_env_variables"] == [
+        {"name": "SLURM_ACCOUNT", "description": "The project to bill the jobs to", "example": "g123"}
+    ]

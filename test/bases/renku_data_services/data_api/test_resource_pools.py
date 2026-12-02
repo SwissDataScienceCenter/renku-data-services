@@ -233,6 +233,7 @@ async def test_resource_pool_creation_with_remote_firecrest(
             "provider_id": provider_payload["id"],
             "api_url": "https://example.org",
             "system_name": "my-system",
+            "required_env_variables": [],
         }
 
 
@@ -1781,6 +1782,7 @@ async def test_resource_pool_patch_remote_firecrest(
         "provider_id": provider_payload["id"],
         "api_url": "https://example.org",
         "system_name": "my-system",
+        "required_env_variables": [],
     }
 
     # Patch to reset the resource pool
@@ -1791,6 +1793,54 @@ async def test_resource_pool_patch_remote_firecrest(
     assert res.json is not None
     rp = res.json
     assert "remote" not in rp
+
+
+@pytest.mark.asyncio
+@pytest.mark.xdist_group("sessions")
+async def test_resource_pool_remote_firecrest_required_env_variables(
+    sanic_client: SanicASGITestClient,
+    admin_headers: dict[str, str],
+    cluster: KindCluster,
+) -> None:
+    payload = deepcopy(resource_pool_payload_2)
+    payload.pop("cluster_id", None)
+    _, res = await create_rp(payload, sanic_client)
+    assert res.status_code == 201, res.text
+    rp_id = res.json["id"]
+    url = f"/api/data/resource_pools/{rp_id}"
+    remote = {"kind": "firecrest", "api_url": "https://example.org", "system_name": "my-system"}
+    required = [{"name": "SLURM_ACCOUNT", "description": "The project to bill the jobs to", "example": "g123"}]
+
+    # Set the list
+    patch = {"default": False, "public": False, "remote": {**remote, "required_env_variables": required}}
+    _, res = await sanic_client.patch(url, headers=admin_headers, json=patch)
+    assert res.status_code == 200, res.text
+    assert res.json["remote"]["required_env_variables"] == required
+
+    # A patch that does not mention the list keeps it, and it is returned when listing pools
+    patch = {"remote": {**remote, "partition": "debug"}}
+    _, res = await sanic_client.patch(url, headers=admin_headers, json=patch)
+    assert res.status_code == 200, res.text
+    assert res.json["remote"]["partition"] == "debug"
+    assert res.json["remote"]["required_env_variables"] == required
+    _, res = await sanic_client.get("/api/data/resource_pools", headers=admin_headers)
+    assert res.status_code == 200, res.text
+    pool = next(rp for rp in res.json if rp["id"] == rp_id)
+    assert pool["remote"]["required_env_variables"] == required
+
+    # Invalid lists are rejected
+    duplicated = {"remote": {**remote, "required_env_variables": required * 2}}
+    _, res = await sanic_client.patch(url, headers=admin_headers, json=duplicated)
+    assert res.status_code == 422, res.text
+    reserved = {"remote": {**remote, "required_env_variables": [{**required[0], "name": "RENKU_FOO"}]}}
+    _, res = await sanic_client.patch(url, headers=admin_headers, json=reserved)
+    assert res.status_code == 422, res.text
+
+    # An empty list clears it
+    patch = {"remote": {**remote, "required_env_variables": []}}
+    _, res = await sanic_client.patch(url, headers=admin_headers, json=patch)
+    assert res.status_code == 200, res.text
+    assert res.json["remote"]["required_env_variables"] == []
 
 
 @pytest.mark.asyncio
