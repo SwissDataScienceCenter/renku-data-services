@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 
 import pytest_asyncio
 from box import Box
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from sanic import Sanic
 
 from renku_data_services.base_api.error_handler import CustomErrorHandler
@@ -43,10 +44,12 @@ class CacheOnlyK8sClient:
 async def ssh_proxy_client(app_manager_instance) -> SanicReusableASGITestClient:
     run_migrations_for_app("common")
     session_maker = app_manager_instance.config.db.async_session_maker
+    k8s_client = CacheOnlyK8sClient(K8sDbCache(session_maker=session_maker))  # type: ignore[arg-type]
+    remote_ssh_setup = RemoteClusterSshSetup(k8s_client)
     authorizer = SSHSessionAuthorize(
         ssh_key_repo=SSHKeyRepository(session_maker=session_maker),
-        k8s_client=CacheOnlyK8sClient(K8sDbCache(session_maker=session_maker)),  # type: ignore[arg-type]
-        cluster_repo=ClusterRepository(session_maker=session_maker),
+        k8s_client=k8s_client,  # type: ignore[arg-type]
+        cluster_repo=ClusterRepository(session_maker=session_maker, remote_ssh_setup=remote_ssh_setup),
     )
     bp = SSHProxyBP(name="ssh_proxy", url_prefix="/api/secrets", authorizer=authorizer)
     app = Sanic("test_ssh_proxy")
