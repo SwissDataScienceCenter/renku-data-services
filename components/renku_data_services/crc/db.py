@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from sqlalchemy import NullPool, delete, false, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import contains_eager, joinedload, selectinload
 from sqlalchemy.sql import Select, or_
 from ulid import ULID
 
@@ -32,7 +32,11 @@ from renku_data_services.connected_services.models import ConnectionStatus
 from renku_data_services.connected_services.orm import OAuth2ClientORM, OAuth2ConnectionORM
 from renku_data_services.crc import models
 from renku_data_services.crc import orm as schemas
-from renku_data_services.crc.constants import PREEMPTIBLE_PRIORITY_VALUE, SESSION_PRIORITY_VALUE
+from renku_data_services.crc.constants import (
+    DEFAULT_SESSION_PRIORITY_CLASS,
+    PREEMPTIBLE_PRIORITY_VALUE,
+    SESSION_PRIORITY_VALUE,
+)
 from renku_data_services.crc.core import (
     calculate_usage_hours,
     validate_resource_class_update,
@@ -45,9 +49,12 @@ from renku_data_services.crc.models import (
     ResourcePoolMemberIdentifier,
     SavedClusterSettings,
     SessionProtocol,
+    SshKeyPair,
 )
-from renku_data_services.crc.orm import ClusterORM
+from renku_data_services.crc.orm import ClusterORM, ClusterSshSettingsORM
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.k8s.client_interfaces import PriorityClassClient, ResourceQuotaClient
+from renku_data_services.k8s.config import ClusterInfo
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
 from renku_data_services.k8s.models import DeletePropagationPolicy, K8sPriorityClass
 from renku_data_services.resource_usage.core import ResourceUsageService
@@ -219,6 +226,12 @@ class ResourcePoolQueryRepository:
                 select(schemas.ResourcePoolORM).where(schemas.ResourcePoolORM.quota.is_not(None))
             )
             return [(rp.quota, rp.get_cluster_id()) for rp in res if rp.quota]
+
+    async def get_cluster_ids_without_quota(self) -> set[ClusterId]:
+        """Get the cluster of every resource pool that has no quota."""
+        async with self.session_maker() as session:
+            res = await session.scalars(select(schemas.ResourcePoolORM).where(schemas.ResourcePoolORM.quota.is_(None)))
+            return {rp.get_cluster_id() for rp in res}
 
     async def get_resource_pools(
         self, api_user: base_models.APIUser, id: int | None = None, name: Optional[str] = None
@@ -440,6 +453,7 @@ class ResourcePoolRepository(_Base):
         session_maker: Callable[..., AsyncSession],
         quotas_repo: QuotaRepository,
         authz: Authz,
+        cluster_repository: ClusterRepository,
         resource_usage_service: ResourceUsageService | None = None,
         resource_requests_repo: ResourceRequestsRepo | None = None,
         member_repo: MemberRepository | None = None,
@@ -452,7 +466,7 @@ class ResourcePoolRepository(_Base):
             resource_usage_service=resource_usage_service,
             resource_requests_repo=resource_requests_repo,
         )
-        self.__cluster_repo = ClusterRepository(session_maker=self.session_maker)
+        self.__cluster_repo = cluster_repository
         self.member_repo = member_repo
 
     async def initialize(self, async_connection_url: str, rp: models.UnsavedResourcePool) -> None:
@@ -1872,15 +1886,47 @@ class MemberRepository(_Base):
 
 
 @dataclass
+class ClusterConfigFinder:
+    """Finds clusters for use with the k8s_clients."""
+
+    session_maker: Callable[..., AsyncSession]
+
+    async def select_all(self, cluster_id: ULID | None = None) -> AsyncGenerator[ClusterInfo, Any]:
+        """Get cluster settings from the database."""
+
+        async with self.session_maker() as session:
+            query = select(ClusterORM)
+            if cluster_id is not None:
+                query = query.where(ClusterORM.id == cluster_id)
+
+            clusters = await session.stream_scalars(query)
+            async for cluster in clusters:
+                yield ClusterInfo(id=ClusterId(cluster.id), config_name=cluster.config_name)
+
+
+@dataclass
 class ClusterRepository:
     """Repository for cluster configurations."""
 
     session_maker: Callable[..., AsyncSession]
+    remote_ssh_setup: RemoteClusterSshSetup
+
+    async def find_by_fingerprint(self, pk_fingerprint: str) -> SavedClusterSettings | None:
+        """Looks up a cluster using the fingerprint of the public key used to authenticate at its ssh proxy."""
+        async with self.session_maker() as session:
+            stmt = (
+                select(ClusterORM)
+                .join(ClusterORM.ssh_settings)
+                .where(ClusterSshSettingsORM.public_auth_key_fingerprint == pk_fingerprint)
+                .options(contains_eager(ClusterORM.ssh_settings))
+            )
+            cluster = (await session.scalars(stmt)).one_or_none()
+            return cluster.dump() if cluster else None
 
     async def select_all(self, cluster_id: ULID | None = None) -> AsyncGenerator[SavedClusterSettings, Any]:
         """Get cluster configurations from the database."""
         async with self.session_maker() as session:
-            query = select(ClusterORM)
+            query = select(ClusterORM).options(joinedload(ClusterORM.ssh_settings))
             if cluster_id is not None:
                 query = query.where(ClusterORM.id == cluster_id)
 
@@ -1896,7 +1942,9 @@ class ClusterRepository:
         raise errors.MissingResourceError(message=f"Cluster definition id='{cluster_id}' does not exist.")
 
     @_only_admins
-    async def insert(self, api_user: base_models.APIUser, cluster: ClusterSettings) -> ClusterSettings:
+    async def insert(
+        self, api_user: base_models.APIUser, cluster: ClusterSettings
+    ) -> tuple[SavedClusterSettings, SshKeyPair | None]:
         """Creates a new cluster configuration."""
 
         cluster_orm = ClusterORM.load(cluster)
@@ -1914,20 +1962,47 @@ class ClusterRepository:
                     "please try a different one.",
                     quiet=True,
                 )
+
             session.add(cluster_orm)
             await session.flush()
             await session.refresh(cluster_orm)
 
-            return cluster_orm.dump()
+            kpair: SshKeyPair | None = None
+            if cluster.ssh_settings:
+                cluster_id = ClusterId(cluster_orm.id)
+                ssh_settings, kpair = await self.remote_ssh_setup.setup_remote_cluster(cluster_id, cluster.ssh_settings)
+                cluster_orm.ssh_settings = ClusterSshSettingsORM.load(ssh_settings)
+
+            return cluster_orm.dump(), kpair
 
     @_only_admins
     async def update(self, api_user: base_models.APIUser, cluster: ClusterPatch, cluster_id: ULID) -> ClusterSettings:
         """Updates a cluster configuration."""
 
         async with self.session_maker() as session, session.begin():
-            saved_cluster = (await session.scalars(select(ClusterORM).where(ClusterORM.id == cluster_id))).one_or_none()
+            saved_cluster = (
+                await session.scalars(
+                    select(ClusterORM).options(joinedload(ClusterORM.ssh_settings)).where(ClusterORM.id == cluster_id)
+                )
+            ).one_or_none()
             if saved_cluster is None:
                 raise errors.MissingResourceError(message=f"Cluster definition id='{cluster_id}' does not exist.")
+
+            if cluster.ssh_settings:
+                patch = cluster.ssh_settings
+                if saved_cluster.ssh_settings is None:
+                    create_ssh = patch.to_create_model()
+                    create_ssh, _ = await self.remote_ssh_setup.setup_remote_cluster(ClusterId(cluster_id), create_ssh)
+                    saved_cluster.ssh_settings = ClusterSshSettingsORM.load(create_ssh)
+                else:
+                    if patch.target_host:
+                        saved_cluster.ssh_settings.target_host = patch.target_host
+                    if patch.target_port:
+                        saved_cluster.ssh_settings.target_port = patch.target_port
+                    if patch.username:
+                        saved_cluster.ssh_settings.username = patch.username
+                    if patch.public_host_key:
+                        saved_cluster.ssh_settings.public_host_key = patch.public_host_key
 
             _new_session_protocol = cluster.session_protocol or saved_cluster.session_protocol
             if isinstance(_new_session_protocol, SessionProtocol):
@@ -1974,6 +2049,8 @@ class ClusterRepository:
                         setattr(saved_cluster, key, None)
                     case "session_tls_secret_name", ResetType.Reset:
                         setattr(saved_cluster, key, None)
+                    case "ssh_settings", _:
+                        pass
                     case _, None:
                         # Do not modify a value which has not been set in the patch
                         pass
@@ -2021,6 +2098,8 @@ class ClusterRepository:
             r = await session.scalars(select(ClusterORM).where(ClusterORM.id == cluster_id))
             cluster = r.one_or_none()
             if cluster is not None:
+                if cluster.ssh_settings:
+                    await self.remote_ssh_setup.delete_remote_cluster_key(api_user, ClusterId(cluster_id))
                 await session.delete(cluster)
 
 
@@ -2188,10 +2267,10 @@ class QuotaRepository:
         if res_quota.manifest.to_dict().get("spec", {}).get("scopeSelector") != scope_selector:
             await self.rq_client.patch_resource_quota(quota_id, {"spec": {"scopeSelector": scope_selector}}, cluster_id)
 
-    def priority_class_name(self, resource_class: models.ResourceClass) -> str | None:
+    def priority_class_name(self, resource_class: models.ResourceClass) -> str:
         """Return the priority class for a session or a job in the resource class."""
         if not resource_class.quota:
-            return None
+            return DEFAULT_SESSION_PRIORITY_CLASS
         if resource_class.preemptible:
             return models.preemptible_priority_class_name(resource_class.quota)
         return resource_class.quota
@@ -2206,6 +2285,20 @@ class QuotaRepository:
                 value=PREEMPTIBLE_PRIORITY_VALUE,
                 preemption_policy="Never",
                 description="Renku resource quota priority class for preemptible resource classes",
+                labels={self._label_name: self._label_value},
+            )
+        )
+
+    async def ensure_default_priority_class(self, cluster_id: ClusterId) -> None:
+        """Create the priority class of resource pools without a quota if it is missing."""
+        await self._ensure_priority_class(
+            K8sPriorityClass.new(
+                name=DEFAULT_SESSION_PRIORITY_CLASS,
+                cluster=cluster_id,
+                global_default=False,
+                value=SESSION_PRIORITY_VALUE,
+                preemption_policy="PreemptLowerPriority",
+                description="Renku priority class for resource pools without a quota",
                 labels={self._label_name: self._label_value},
             )
         )

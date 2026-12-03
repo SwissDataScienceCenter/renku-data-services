@@ -1,18 +1,20 @@
 """Base config for k8s."""
 
 import os
-from collections.abc import AsyncIterable, Awaitable
+from collections.abc import AsyncGenerator, AsyncIterable, Awaitable
+from dataclasses import dataclass
+from typing import Any, Protocol
 
 import aiofiles
 import kr8s
 import yaml
+from ulid import ULID
 
 from renku_data_services.app_config import logging
-from renku_data_services.crc.db import ClusterRepository
 from renku_data_services.errors import errors
 from renku_data_services.k8s import models as k8s_models
 from renku_data_services.k8s.clients import K8sCachedClusterClient, K8sClusterClient
-from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER
+from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
 from renku_data_services.k8s.db import K8sDbCache
 
 logger = logging.getLogger(__name__)
@@ -95,10 +97,26 @@ async def from_kubeconfig_file(kubeconfig_path: str) -> KubeConfig:
     return KubeConfig(kubeconfig_path, current_context_name=current_context_name, ns=ns)
 
 
+@dataclass
+class ClusterInfo:
+    """Cluster information required for the k8s client."""
+
+    id: ClusterId
+    config_name: str
+
+
+class ClusterAccessProtocol(Protocol):
+    """Interface to get available cluster configurations."""
+
+    def select_all(self, cluster_id: ULID | None = None) -> AsyncGenerator[ClusterInfo, Any]:
+        """Find available cluster settings."""
+        ...
+
+
 async def get_clusters(
     kube_conf_root_dir: str,
     default_kubeconfig: KubeConfig,
-    cluster_repo: ClusterRepository,
+    cluster_repo: ClusterAccessProtocol,
     cache: K8sDbCache | None = None,
     kinds_to_cache: list[k8s_models.GVK] | None = None,
 ) -> AsyncIterable[K8sClusterClient]:

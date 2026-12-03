@@ -7,7 +7,13 @@ from renku_data_services.authz.authz import Authz
 from renku_data_services.capacity_reservation.db import CapacityReservationRepository, OccurrenceRepository
 from renku_data_services.capacity_reservation.k8s_client import CapacityReservationK8sClient
 from renku_data_services.capacity_reservation.tasks import CapacityReservationTasks
-from renku_data_services.crc.db import ClusterRepository, QuotaRepository, ResourcePoolQueryRepository
+from renku_data_services.crc.db import (
+    ClusterConfigFinder,
+    ClusterRepository,
+    QuotaRepository,
+    ResourcePoolQueryRepository,
+)
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.data_tasks.config import Config
 from renku_data_services.k8s.clients import (
     DummyPriorityClassClient,
@@ -107,18 +113,20 @@ class DependencyManager:
             authz=authz,
         )
         session_tasks = SessionTasks(session_environment_repo=session_environment_repo)
-        cluster_repo = ClusterRepository(session_maker=cfg.db.async_session_maker)
         k8s_db_cache = K8sDbCache(cfg.db.async_session_maker)
         default_kubeconfig = KubeConfigEnv()
+        cluster_config_finder = ClusterConfigFinder(session_maker=cfg.db.async_session_maker)
         k8s_client = K8sClusterClientsPool(
             lambda: get_clusters(
                 kube_conf_root_dir=cfg.k8s_config_root,
                 default_kubeconfig=default_kubeconfig,
-                cluster_repo=cluster_repo,
+                cluster_repo=cluster_config_finder,
                 cache=k8s_db_cache,
                 kinds_to_cache=[AMALTHEA_SESSION_GVK],
             )
         )
+        remote_ssh_setup = RemoteClusterSshSetup(k8s_client)
+        cluster_repo = ClusterRepository(session_maker=cfg.db.async_session_maker, remote_ssh_setup=remote_ssh_setup)
         cr_k8s_client = CapacityReservationK8sClient(client=k8s_client, cluster_repo=cluster_repo)
         capacity_reservation_tasks = CapacityReservationTasks(
             occurrence_repo=OccurrenceRepository(cfg.db.async_session_maker),
