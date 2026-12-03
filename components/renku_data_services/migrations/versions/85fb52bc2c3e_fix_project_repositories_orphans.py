@@ -1,7 +1,7 @@
-"""Upgrade main
+"""Fix projects.projects_repositories orphans
 
 Revision ID: 85fb52bc2c3e
-Revises: 181e715f787b
+Revises: c32bf1f17d99
 Create Date: 2026-10-25 17:10:02.277880
 
 """
@@ -11,7 +11,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = "85fb52bc2c3e"
-down_revision = "181e715f787b"
+down_revision = "c32bf1f17d99"
 branch_labels = None
 depends_on = None
 
