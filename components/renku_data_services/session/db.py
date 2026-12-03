@@ -878,6 +878,14 @@ class SessionRepository(SessionEnvironmentRepositoryProtocol):
         session: AsyncSession,
         update: models.EnvironmentPatch | models.UnsavedEnvironment | models.UnsavedBuildParameters | str,
     ) -> None:
+        new_repository: str | None = None
+        if isinstance(update, models.UnsavedBuildParameters):
+            new_repository = update.repository
+        elif isinstance(update, models.EnvironmentPatch) and update.build_parameters is not None:
+            new_repository = update.build_parameters.repository
+        if new_repository is not None:
+            await self._validate_app_launcher_repository(user, launcher.launcher_type, new_repository)
+
         current_env_kind = launcher.environment.environment_kind
         match update, current_env_kind:
             case str() as env_id, _:
