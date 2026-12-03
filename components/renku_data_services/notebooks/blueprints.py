@@ -11,7 +11,7 @@ from renku_data_services.app_config import logging
 from renku_data_services.app_config.config import SshProxyConfig
 from renku_data_services.authn.renku import RenkuSelfTokenMint
 from renku_data_services.authz.authz import Authz
-from renku_data_services.base_api.auth import authenticate, authenticate_2
+from renku_data_services.base_api.auth import authenticate, authenticate_2, only_admins
 from renku_data_services.base_api.blueprint import BlueprintFactoryResponse, CustomBlueprint
 from renku_data_services.base_api.misc import validate_query
 from renku_data_services.base_models import AnonymousAPIUser, APIUser, AuthenticatedAPIUser
@@ -284,8 +284,12 @@ class NotebooksNewBP(CustomBlueprint):
     def authorize(self) -> BlueprintFactoryResponse:
         """Authorize a session name."""
 
+        @authenticate(self.authenticator)
+        @only_admins
         @validate(json=apispec.SessionAuthorizeRequest)
-        async def _authorize(_: Request, body: apispec.SessionAuthorizeRequest, session_id: str) -> JSONResponse:
+        async def _authorize(
+            _: Request, user: base_models.APIUser, body: apispec.SessionAuthorizeRequest, session_id: str
+        ) -> JSONResponse:
             session_data = await self.ssh_authorize.authorize_remote_cluster_access(body.public_key, session_id)
             result = apispec.SessionAuthorizeResponse(
                 target_host=session_data.target_host,
