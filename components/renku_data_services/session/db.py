@@ -1484,7 +1484,7 @@ class SessionRepository(SessionEnvironmentRepositoryProtocol):
         if launcher_type != models.LauncherType.app:
             return
         result = await self.git_repositories_repo.get_repository(repository_url=repository, user=user, etag=None)
-        if isinstance(result.metadata, Metadata) and result.metadata.visibility == RepositoryVisibility.private:
+        if isinstance(result.metadata, Metadata) and result.metadata.visibility != RepositoryVisibility.public:
             raise errors.ValidationError(message=constants.APP_PRIVATE_REPOSITORY_MESSAGE)
 
     def __make_cmd_and_args(
