@@ -69,7 +69,7 @@ def validate_project_storage_v2_patch(body: apispec.ProjectStoragePatch) -> mode
 
 
 def validate_project_storage_v2_admin_patch(
-    body: apispec.ProjectStorageAdminPatchV2,
+    body: apispec.ProjectStorageAdminPatch,
 ) -> models.ProjectStorageV2Patch:
     """Validate a patch of a project storage (unsafe, admin-only)."""
     project_id = ULID.from_str(body.project_id) if body.project_id else None

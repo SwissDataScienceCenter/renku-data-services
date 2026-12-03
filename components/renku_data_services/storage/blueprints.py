@@ -214,12 +214,12 @@ class ProjectStorageV2BP(CustomBlueprint):
         @authenticate(self.authenticator)
         @only_admins
         @if_match_required
-        @validate(json=apispec.ProjectStorageAdminPatchV2)
+        @validate(json=apispec.ProjectStorageAdminPatch)
         async def _admin_patch(
             _: Request,
             user: base_models.APIUser,
             storage_id: ULID,
-            body: apispec.ProjectStorageAdminPatchV2,
+            body: apispec.ProjectStorageAdminPatch,
             etag: str,
         ) -> HTTPResponse:
             patch = validate_project_storage_v2_admin_patch(body=body)

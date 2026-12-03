@@ -218,7 +218,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ProjectStorageAdminPatchV2"
+              $ref: "#/components/schemas/ProjectStorageAdminPatch"
       responses:
         "200":
           description: The updated project storage
@@ -464,7 +464,7 @@ components:
           $ref: "#/components/schemas/MaxStorageSize"
         mount_path:
           type: string
-    ProjectStorageAdminPatchV2:
+    ProjectStorageAdminPatch:
       type: object
       additionalProperties: false
       properties:

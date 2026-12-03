@@ -12,7 +12,6 @@ from sqlalchemy.orm import selectinload
 from ulid import ULID
 
 from renku_data_services import base_models, errors
-from renku_data_services.app_config import logging
 from renku_data_services.authz.authz import Authz, ResourceType
 from renku_data_services.authz.models import Scope
 from renku_data_services.base_models import RESET
@@ -26,8 +25,6 @@ from renku_data_services.storage import orm as schemas
 
 if TYPE_CHECKING:
     from renku_data_services.notebooks.api.classes.k8s_client import NotebookK8sClient
-
-logger = logging.getLogger(__name__)
 
 
 class ProjectStorageV2Repository:
@@ -370,7 +367,6 @@ class ProjectStorageV2Repository:
                 message="You do not have the required permissions to update storage "
                 f"from project '{storage_orm.project_id}'."
             )
-        # TODO: check unsafe updates
 
         current_etag = storage_orm.dump().etag
         if current_etag != etag:
