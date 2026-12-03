@@ -296,4 +296,4 @@ class NotebooksNewBP(CustomBlueprint):
             )
             return validated_json(apispec.SessionAuthorizeResponse, result)
 
-        return "/users/ssh_keys/<session_id>/authorize", ["POST"], _authorize
+        return "/sessions/<session_id>/authorize", ["POST"], _authorize
