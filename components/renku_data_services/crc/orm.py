@@ -32,7 +32,6 @@ from renku_data_services.crc import models
 from renku_data_services.crc.models import ClusterSettings, SavedClusterSettings, SessionProtocol
 from renku_data_services.errors import errors
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
-from renku_data_services.resource_usage.model import Credit
 from renku_data_services.utils.sqlalchemy import ULIDType
 
 logger = logging.getLogger(__name__)
@@ -451,7 +450,6 @@ class ResourcePoolORM(BaseORM):
         self,
         quota: models.Quota | None,
         class_match_criteria: models.ResourceClass | models.UnsavedResourceClass | None = None,
-        credits_used: Credit | None = None,
     ) -> models.ResourcePool:
         """Create a resource pool model from the ORM object and a quota."""
         classes: list[ResourceClassORM] = self.classes
@@ -485,7 +483,6 @@ class ResourcePoolORM(BaseORM):
             remote=remote,
             cluster=cluster,
             platform=self.platform,
-            credits_used=credits_used.value if credits_used else None,
             cpu_limit_factor=self.cpu_limit_factor,
         )
 

@@ -566,44 +566,6 @@ async def test_service_get_remaining_quota_error(service: ResourceUsageService, 
         await service.get_remaining_quota(resource_pool_id=1, user_id=EXISTING_USER_ID)
 
 
-RESET_AT = datetime(2026, 11, 23, tzinfo=UTC)
-
-
-@pytest.mark.parametrize(
-    "rate,remaining_quota,expected",
-    [
-        (None, CreditBalance(Credit.from_int(80), RESET_AT), (None, None)),
-        (0, CreditBalance(Credit.from_int(80), RESET_AT), (None, None)),
-        (10, None, (None, None)),
-        (10, CreditBalance(Credit.unlimited(), None), (None, None)),
-        (10, CreditBalance(Credit.from_int(80), RESET_AT), (8.0, RESET_AT)),
-        (30, CreditBalance(Credit.from_int(80), RESET_AT), (80 / 30, RESET_AT)),
-        (10, CreditBalance(Credit.zero(), RESET_AT), (0.0, RESET_AT)),
-        (10, CreditBalance(Credit.from_int(80), None), (8.0, None)),
-        (0.5, CreditBalance(Credit.from_float(0.75), RESET_AT), (1.5, RESET_AT)),
-    ],
-    ids=[
-        "no-rate",
-        "zero-rate",
-        "no-quota",
-        "unlimited",
-        "remaining",
-        "fractional",
-        "exhausted",
-        "never-resets",
-        "fractional-rate",
-    ],
-)
-def test_calculate_usage_hours(
-    rate: float | None,
-    remaining_quota: CreditBalance | None,
-    expected: tuple[float, datetime | None] | tuple[None, None],
-) -> None:
-    """Remaining hours are the remaining credits divided by the credits per hour of the class."""
-    credit_rate = Credit.from_float(rate) if rate is not None else None
-    assert ResourceUsageService.calculate_usage_hours(credit_rate, remaining_quota) == expected
-
-
 @pytest.mark.parametrize(
     "left,right,expected",
     [

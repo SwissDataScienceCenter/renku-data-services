@@ -286,7 +286,6 @@ class TestDependencyManager(DependencyManager):
         rp_repo = ResourcePoolRepository(
             session_maker=config.db.async_session_maker,
             quotas_repo=quota_repo,
-            resource_usage_service=resource_usage_service,
             authz=authz,
             resource_requests_repo=resource_requests_repo,
             member_repo=member_repo,

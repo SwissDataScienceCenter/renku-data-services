@@ -256,6 +256,8 @@ components:
       required:
         - total_usage
         - pool_limits
+        - start_date
+        - end_date
     ResourcePoolLimitPut:
       type: object
       additionalProperties: false

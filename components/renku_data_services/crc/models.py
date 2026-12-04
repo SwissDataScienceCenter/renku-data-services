@@ -207,8 +207,6 @@ class ResourceClass(ResourcesCompareMixin):
     node_affinities: list[NodeAffinity] = field(default_factory=list)
     tolerations: list[str] = field(default_factory=list)
     quota: str | None = None
-    usage_hours_remaining: float | None = None
-    usage_hours_reset_at: datetime | None = None
     quota_enforced: bool = False
     preemptible: bool = False
     remote: FirecrestClassRemote | None = None
@@ -470,11 +468,7 @@ class ResourcePool:
     remote: RemoteConfigurationFirecrest | RemoteConfigurationRunai | None = None
     cluster: SavedClusterSettings | None = None
     platform: RuntimePlatform
-    credits_used: float | None = None
     cpu_limit_factor: float | None = None
-    """Used to assign cpu limits based on the cpu value in the resource classes in the pool.
-    If the value is zero or unset then cpu limits are not set.
-    """
 
     def get_resource_class(self, resource_class_id: int) -> ResourceClass | None:
         """Find a specific resource class in the resource pool by the resource class id."""

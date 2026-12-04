@@ -398,7 +398,6 @@ class DependencyManager:
             session_maker=config.db.async_session_maker,
             quotas_repo=quota_repo,
             authz=authz,
-            resource_usage_service=resource_usage_service,
             resource_requests_repo=resource_requests_repo,
             member_repo=member_repo,
         )

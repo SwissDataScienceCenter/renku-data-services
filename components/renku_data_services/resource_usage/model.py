@@ -724,5 +724,5 @@ class ResourcePoolUsageLimits:
     total_usage: Credit
     user_usage: Credit | None
     pool_limits: ResourcePoolLimits
-    start_date: datetime | None = None
-    end_date: datetime | None = None
+    start_date: datetime
+    end_date: datetime

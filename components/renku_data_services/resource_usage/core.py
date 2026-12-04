@@ -214,12 +214,15 @@ class ResourceUsageService:
         if limits is None:
             return None
 
+        assert user_usage is None or user_usage.start == total_usage.start
+        assert user_usage is None or user_usage.end == total_usage.end
+
         return ResourcePoolUsageLimits(
             total_usage=total_usage.value,
             user_usage=user_usage.value if user_usage else None,
             pool_limits=limits,
-            start_date=start_date,
-            end_date=end_date,
+            start_date=user_usage.start if user_usage else total_usage.start,
+            end_date=user_usage.end if user_usage else total_usage.end,
         )
 
     async def _get_user_usage(
@@ -271,19 +274,3 @@ class ResourceUsageService:
         if not self._metering_client:
             return {}
         return await self._metering_client.get_class_rates(resource_pool_id)
-
-    @staticmethod
-    def calculate_usage_hours(
-        rate: Credit | None,
-        remaining_quota: CreditBalance | None,
-    ) -> tuple[float, datetime | None] | tuple[None, None]:
-        """Return the remaining hours for a resource class and when they reset.
-
-        The rate is the credits per hour of the class. If there is no rate for the class or no limit,
-        (None, None) is returned.
-        """
-        if rate is None or rate.value <= 0 or remaining_quota is None or remaining_quota.value.is_unlimited():
-            return None, None
-
-        remaining_hours = remaining_quota.value.value / rate.value
-        return remaining_hours, remaining_quota.expiry

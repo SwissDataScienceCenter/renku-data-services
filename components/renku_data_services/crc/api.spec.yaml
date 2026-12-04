@@ -1738,27 +1738,6 @@ components:
         default_storage: 10
         quota_enforced: false
         id: 1
-    ResourceClassWithIdAndUsage:
-      allOf:
-        - $ref: "#/components/schemas/ResourceClassWithId"
-        - type: object
-          properties:
-            usage_hours_remaining:
-              $ref: "#/components/schemas/UsageHoursRemaining"
-            usage_hours_reset_at:
-              $ref: "#/components/schemas/UsageHoursResetAt"
-      example:
-        name: "resource class"
-        default: true
-        cpu: 1.5
-        memory: 2
-        gpu: 0
-        max_storage: 100
-        default_storage: 10
-        quota_enforced: true
-        id: 1
-        usage_hours_remaining: 3.5
-        usage_hours_reset_at: "2026-11-23T00:00:00Z"
     ResourceClassWithIdFiltered:
       allOf:
         - $ref: "#/components/schemas/ResourceClassWithId"
@@ -1766,10 +1745,6 @@ components:
           properties:
             matching:
               type: boolean
-            usage_hours_remaining:
-              $ref: "#/components/schemas/UsageHoursRemaining"
-            usage_hours_reset_at:
-              $ref: "#/components/schemas/UsageHoursResetAt"
       example:
         name: "resource class"
         default: true
@@ -1812,7 +1787,7 @@ components:
       # Note: this needs to be separate from ResourceClassesWithId, or it doesn't get generated
       type: array
       items:
-        $ref: "#/components/schemas/ResourceClassWithIdAndUsage"
+        $ref: "#/components/schemas/ResourceClassWithId"
       uniqueItems: true
       example:
         - name: "resource class 1"
@@ -2086,8 +2061,6 @@ components:
           $ref: "#/components/schemas/Ulid"
         platform:
           $ref: "#/components/schemas/RuntimePlatform"
-        credits_used:
-          $ref: "#/components/schemas/CreditsUsed"
         cpu_limit_factor:
           $ref: "#/components/schemas/CpuLimitFactor"
       required: ["classes", "name", "id", "public", "default", "platform"]
@@ -2408,13 +2381,13 @@ components:
       minimum: 0
       # Max value for int64 in postgres
       maximum: 9223372036854775807
-    UsageHoursRemaining:
+    UsagePercent:
       type: number
       format: double
-      description: Number of resource hours remaining for the user
+      description: The fraction of the usage limit that has been consumed
       example: 3.141
       minimum: 0
-    UsageHoursResetAt:
+    UsageResetsAt:
       type: string
       format: date-time
       description: |
@@ -2424,12 +2397,6 @@ components:
       example: "2026-11-23T00:00:00Z"
       minimum: 0
       default: null
-    CreditsUsed:
-      type: number
-      format: double
-      description: Amount of the resource credits used so far
-      example: 300.5
-      minimum: 0
     Storage:
       type: integer
       description: Number of gigabytes of storage
