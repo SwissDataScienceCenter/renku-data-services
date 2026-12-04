@@ -1412,10 +1412,7 @@ async def _patch_session_deadline(
     owner_id: str | None,
     last_interaction: datetime | apispec.CurrentTime | None,
 ) -> AmaltheaSessionV1Alpha1:
-    """Write only the culling deadline, skipping the re-render `patch_session` does for other edits.
-
-    `owner_id` filters the patch to one owner; None lets a service caller reach any session.
-    """
+    """Write only the culling deadline, skipping the re-render `patch_session` does for other edits."""
     patch = AmaltheaSessionV1Alpha1Patch(
         spec=AmaltheaSessionV1Alpha1SpecPatch(
             culling=get_culling_patch(
@@ -1429,7 +1426,7 @@ async def _patch_session_deadline(
 async def refresh_session_deadline(
     *, nb_config: NotebooksConfig, session_id: str, user: AuthenticatedAPIUser | AnonymousAPIUser
 ) -> AmaltheaSessionV1Alpha1:
-    """Refresh an SSH session's hibernation deadline for a service caller, with no owner filter."""
+    """Refresh an SSH session's hibernation deadline for a service caller."""
     session = await nb_config.k8s_v2_client.get_session(session_id, None)
     if session is None or not session.likely_ssh():
         raise errors.MissingResourceError(message=f"The session with ID {session_id} does not exist")
