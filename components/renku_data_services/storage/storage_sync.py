@@ -39,7 +39,11 @@ class ProjectStorageSyncHanlder:
         self.session_maker = session_maker
 
     async def sync_storages(self) -> None:
-        """Sync the state of PVCs backing project storage with the database."""
+        """Sync the state of PVCs backing project storage with the database.
+
+        This sync only looks at storages which have a backing PVC but not a known actual size yet.
+        As such, this sync can be performed very frequently.
+        """
         async with self.session_maker() as session:
             # 1. Get all project storages which have a backing PVC but not a known actual size yet
             async with session.begin():
@@ -91,7 +95,11 @@ class ProjectStorageSyncHanlder:
                         await session.refresh(locked_orm)
 
     async def full_sync_storages(self) -> None:
-        """Full sync of the state of PVCs backing project storage with the database."""
+        """Full sync of the state of PVCs backing project storage with the database.
+
+        This sync only looks at all storages which have a backing PVC.
+        As such, this sync is slower than `sync_storages()`.
+        """
         async with self.session_maker() as session:
             # 1. Get all project storages which have a backing PVC
             async with session.begin():
