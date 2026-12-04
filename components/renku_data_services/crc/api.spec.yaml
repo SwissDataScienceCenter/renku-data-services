@@ -2875,9 +2875,9 @@ components:
         id:
           $ref: "#/components/schemas/Ulid"
         allocated_size:
-          $ref: "#/components/schemas/FreeStorageSize"
+          $ref: "#/components/schemas/UsedStorageSize"
         requested_size:
-          $ref: "#/components/schemas/FreeStorageSize"
+          $ref: "#/components/schemas/UsedStorageSize"
         free_size:
           $ref: "#/components/schemas/FreeStorageSize"
       required:
@@ -3156,6 +3156,11 @@ components:
       # Max value for a size in GiBi we can store in postgres
       maximum: 8589934591
       description: Maximum size in GB
+    UsedStorageSize:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Used size in GB
     FreeStorageSize:
       type: integer
       format: int64

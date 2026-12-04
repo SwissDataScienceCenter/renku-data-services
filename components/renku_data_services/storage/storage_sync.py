@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Final
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncScalarResult, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from renku_data_services.app_config import logging
 from renku_data_services.k8s.clients import K8sClusterClientsPool
@@ -41,12 +41,11 @@ class ProjectStorageSyncHanlder:
     async def sync_storages(self) -> None:
         """Sync the state of PVCs backing project storage with the database."""
         async with self.session_maker() as session:
-            # 1. Get all project storages
+            # 1. Get all project storages which have a backing PVC but not a known actual size yet
             async with session.begin():
-                stream = await self._get_all_project_storages_orm(
+                storages_orm = await self._get_all_project_storages(
                     session=session, with_k8s_pvc_name=True, with_actual_size=False
                 )
-                storages_orm = [storage_orm async for storage_orm in stream]
             # 2. Update the status for PVCs with unknown actual size
             for storage_orm in storages_orm:
                 if storage_orm.k8s_pvc_name is None or storage_orm.actual_size is not None:
@@ -94,10 +93,9 @@ class ProjectStorageSyncHanlder:
     async def full_sync_storages(self) -> None:
         """Full sync of the state of PVCs backing project storage with the database."""
         async with self.session_maker() as session:
-            # 1. Get all project storages
+            # 1. Get all project storages which have a backing PVC
             async with session.begin():
-                stream = await self._get_all_project_storages_orm(session=session, with_k8s_pvc_name=True)
-                storages_orm = [storage_orm async for storage_orm in stream]
+                storages_orm = await self._get_all_project_storages(session=session, with_k8s_pvc_name=True)
             # 2. Update the status for all PVCs
             for storage_orm in storages_orm:
                 if storage_orm.k8s_pvc_name is None:
@@ -160,12 +158,12 @@ class ProjectStorageSyncHanlder:
                     except Exception as err:
                         logger.error(f"Could not patch PVC '{namespace}/{storage_orm.k8s_pvc_name}': {err}")
 
-    async def _get_all_project_storages_orm(
+    async def _get_all_project_storages(
         self,
         session: AsyncSession,
         with_actual_size: bool | None = None,
         with_k8s_pvc_name: bool | None = None,
-    ) -> AsyncScalarResult[schemas.ProjectStorageV2ORM]:
+    ) -> Sequence[schemas.ProjectStorageV2ORM]:
         stmt = select(schemas.ProjectStorageV2ORM).order_by(schemas.ProjectStorageV2ORM.id.asc())
         if with_actual_size is not None and with_actual_size:
             stmt = stmt.where(schemas.ProjectStorageV2ORM.actual_size.is_not(None))
@@ -175,7 +173,8 @@ class ProjectStorageSyncHanlder:
             stmt = stmt.where(schemas.ProjectStorageV2ORM.k8s_pvc_name.is_not(None))
         elif with_k8s_pvc_name is not None and not with_k8s_pvc_name:
             stmt = stmt.where(schemas.ProjectStorageV2ORM.k8s_pvc_name.is_(None))
-        return await session.stream_scalars(stmt)
+        res = await session.scalars(stmt)
+        return res.all()
 
 
 class ProjectStorageK8sClient:
