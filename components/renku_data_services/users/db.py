@@ -24,7 +24,7 @@ from renku_data_services.base_api.auth import APIUser, only_authenticated
 from renku_data_services.base_models.core import InternalServiceAdmin, ServiceAdminId
 from renku_data_services.base_models.metrics import MetricsService, UserIdentity
 from renku_data_services.base_models.nel import Nel
-from renku_data_services.crc.orm import ClusterORM, ClusterSshSettingsORM
+from renku_data_services.crc.orm import ClusterSshSettingsORM
 from renku_data_services.errors import errors
 from renku_data_services.k8s.constants import ClusterId
 from renku_data_services.namespace.db import GroupRepository
@@ -354,9 +354,9 @@ class SSHKeyRepository:
             select(SSHKeyORM.user_id.label("id"), literal("user").label("source")).where(
                 SSHKeyORM.fingerprint == fingerprint
             ),
-            select(sa_cast(ClusterORM.id, String).label("id"), literal("cluster").label("source"))
-            .join(ClusterORM.ssh_settings)
-            .where(ClusterSshSettingsORM.public_auth_key_fingerprint == fingerprint),
+            select(sa_cast(ClusterSshSettingsORM.id, String).label("id"), literal("cluster").label("source")).where(
+                ClusterSshSettingsORM.public_host_key_fingerprint == fingerprint
+            ),
         )
         async with self.session_maker() as session:
             result = await session.execute(stmt)
