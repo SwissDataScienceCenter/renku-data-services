@@ -330,7 +330,7 @@ class DependencyManager:
                 kinds_to_cache=kinds_to_cache,
             ),
         )
-        remote_ssh_setup = RemoteClusterSshSetup(client)
+        remote_ssh_setup = RemoteClusterSshSetup(client, default_kubeconfig.sync_api().namespace)
         cluster_repo = ClusterRepository(config.db.async_session_maker, remote_ssh_setup)
 
         quota_repo = QuotaRepository(K8sResourceQuotaClient(client), K8sPriorityClassClient(client))

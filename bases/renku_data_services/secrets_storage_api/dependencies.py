@@ -67,7 +67,7 @@ class DependencyManager:
             )
         )
         secret_client = K8sSecretClient(client)
-        remote_ssh_setup = RemoteClusterSshSetup(client)
+        remote_ssh_setup = RemoteClusterSshSetup(client, default_kubeconfig.sync_api().namespace)
         cluster_repo = ClusterRepository(session_maker=config.db.async_session_maker, remote_ssh_setup=remote_ssh_setup)
         if config.dummy_stores:
             authenticator = DummyAuthenticator()
