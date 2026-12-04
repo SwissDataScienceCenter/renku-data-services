@@ -10,9 +10,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, cast
 
 from cryptography.hazmat.primitives.asymmetric import rsa
-from sqlalchemy import delete, func, select
+from sqlalchemy import cast as sa_cast
+from sqlalchemy import delete, func, literal, select, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.types import String
 from ulid import ULID
 
 from renku_data_services import base_models
@@ -22,7 +24,9 @@ from renku_data_services.base_api.auth import APIUser, only_authenticated
 from renku_data_services.base_models.core import InternalServiceAdmin, ServiceAdminId
 from renku_data_services.base_models.metrics import MetricsService, UserIdentity
 from renku_data_services.base_models.nel import Nel
+from renku_data_services.crc.orm import ClusterORM, ClusterSshSettingsORM
 from renku_data_services.errors import errors
+from renku_data_services.k8s.constants import ClusterId
 from renku_data_services.namespace.db import GroupRepository
 from renku_data_services.namespace.orm import NamespaceORM
 from renku_data_services.search.db import SearchUpdatesRepo
@@ -39,6 +43,7 @@ from renku_data_services.users.models import (
     UserInfo,
     UserInfoFieldUpdate,
     UserInfoUpdate,
+    UserOrCluster,
     UserPatch,
     UserPreferences,
 )
@@ -341,6 +346,27 @@ class SSHKeyRepository:
         async with self.session_maker() as session:
             res = await session.scalar(select(SSHKeyORM.user_id).where(SSHKeyORM.fingerprint == fingerprint))
             return res
+
+    async def get_user_or_cluster_by_fingerprint(self, fingerprint: str) -> UserOrCluster | None:
+        """Find either a cluster or a user to the given fingerprint."""
+
+        stmt = union_all(
+            select(SSHKeyORM.user_id.label("id"), literal("user").label("source")).where(
+                SSHKeyORM.fingerprint == fingerprint
+            ),
+            select(sa_cast(ClusterSshSettingsORM.id, String).label("id"), literal("cluster").label("source"))
+            .where(ClusterSshSettingsORM.public_host_key_fingerprint == fingerprint),
+        )
+        async with self.session_maker() as session:
+            result = await session.execute(stmt)
+            row = result.one_or_none()
+            if row is None:
+                return None
+            id_, source = row
+            if source == "user":
+                return ("user", id_)
+            else:
+                return ("cluster", ClusterId(id_))
 
 
 class UsersSync:

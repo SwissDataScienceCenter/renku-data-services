@@ -8,13 +8,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple, TypeAlias
 
 from pydantic import BaseModel, Field
 from ulid import ULID
 
 from renku_data_services.app_config import logging
 from renku_data_services.base_models import errors
+from renku_data_services.k8s.constants import ClusterId
 from renku_data_services.namespace.models import UserNamespace
 
 logger = logging.getLogger(__name__)
@@ -358,3 +359,6 @@ class SSHKey(UnsavedSSHKey):
     id: ULID
     user_id: str
     created_at: datetime
+
+
+UserOrCluster: TypeAlias = tuple[Literal["user"], str] | tuple[Literal["cluster"], ClusterId]
