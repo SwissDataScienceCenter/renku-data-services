@@ -125,7 +125,7 @@ class DependencyManager:
                 kinds_to_cache=[AMALTHEA_SESSION_GVK],
             )
         )
-        remote_ssh_setup = RemoteClusterSshSetup(k8s_client)
+        remote_ssh_setup = RemoteClusterSshSetup(k8s_client, default_kubeconfig.sync_api().namespace)
         cluster_repo = ClusterRepository(session_maker=cfg.db.async_session_maker, remote_ssh_setup=remote_ssh_setup)
         cr_k8s_client = CapacityReservationK8sClient(client=k8s_client, cluster_repo=cluster_repo)
         capacity_reservation_tasks = CapacityReservationTasks(

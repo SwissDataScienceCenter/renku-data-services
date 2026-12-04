@@ -186,7 +186,7 @@ class NotebooksConfig:
         secrets_client = K8sSecretClient(client)
 
         authz = Authz(authz_config)
-        remote_ssh_setup = RemoteClusterSshSetup(client)
+        remote_ssh_setup = RemoteClusterSshSetup(client, default_kubeconfig.sync_api().namespace)
         cluster_rp = ClusterRepository(db_config.async_session_maker, remote_ssh_setup)
 
         quota_repo = QuotaRepository(K8sResourceQuotaClient(client), K8sPriorityClassClient(client))

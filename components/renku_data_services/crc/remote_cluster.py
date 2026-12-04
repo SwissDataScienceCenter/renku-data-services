@@ -10,6 +10,7 @@ from renku_data_services.app_config import logging
 from renku_data_services.base_models import APIUser
 from renku_data_services.crc import models
 from renku_data_services.errors import errors
+from renku_data_services.k8s.client_interfaces import K8sClient
 from renku_data_services.k8s.clients import K8sClusterClientsPool
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
 from renku_data_services.k8s.models import K8sSecret
@@ -23,8 +24,9 @@ auth_key_secret_name: Final[str] = "renku-ssh-identities"
 class RemoteClusterSshSetup:
     """Registers remote clusters and prepares what is needed to connect to them, such as SSH keys."""
 
-    def __init__(self, k8s_client: K8sClusterClientsPool) -> None:
+    def __init__(self, k8s_client: K8sClient, default_namespace: str) -> None:
         self.__k8s_client = k8s_client
+        self.__default_namespace = default_namespace
 
     async def setup_remote_cluster(
         self, id: ClusterId, model: models.SshSettings
@@ -84,16 +86,14 @@ class RemoteClusterSshSetup:
 
     async def __identities_secret(self, string_data: dict[str, str] | None = None) -> K8sSecret:
         """The secret in the local cluster holding one ssh private key per remote cluster id."""
-        cluster = await self.__k8s_client.cluster_by_id(DEFAULT_K8S_CLUSTER)
-        namespace = cluster.namespace
         secret_name = auth_key_secret_name
         return K8sSecret(
             name=secret_name,
-            namespace=namespace,
-            cluster=cluster.id,
+            namespace=self.__default_namespace,
+            cluster=DEFAULT_K8S_CLUSTER,
             manifest=Box(
                 {
-                    "metadata": {"name": secret_name, "namespace": namespace},
+                    "metadata": {"name": secret_name, "namespace": self.__default_namespace},
                     # Opaque: the ssh-auth type requires a single `ssh-privatekey` entry,
                     # but this secret holds one private key per remote cluster id
                     "type": "Opaque",
