@@ -165,11 +165,11 @@ class ProjectStorageSyncHanlder:
         with_k8s_pvc_name: bool | None = None,
     ) -> Sequence[schemas.ProjectStorageV2ORM]:
         stmt = select(schemas.ProjectStorageV2ORM).order_by(schemas.ProjectStorageV2ORM.id.asc())
-        if with_actual_size is not None and with_actual_size:
+        if with_actual_size:
             stmt = stmt.where(schemas.ProjectStorageV2ORM.actual_size.is_not(None))
         elif with_actual_size is not None and not with_actual_size:
             stmt = stmt.where(schemas.ProjectStorageV2ORM.actual_size.is_(None))
-        if with_k8s_pvc_name is not None and with_k8s_pvc_name:
+        if with_k8s_pvc_name:
             stmt = stmt.where(schemas.ProjectStorageV2ORM.k8s_pvc_name.is_not(None))
         elif with_k8s_pvc_name is not None and not with_k8s_pvc_name:
             stmt = stmt.where(schemas.ProjectStorageV2ORM.k8s_pvc_name.is_(None))
