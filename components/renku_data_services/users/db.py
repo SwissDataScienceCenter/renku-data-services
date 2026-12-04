@@ -354,9 +354,8 @@ class SSHKeyRepository:
             select(SSHKeyORM.user_id.label("id"), literal("user").label("source")).where(
                 SSHKeyORM.fingerprint == fingerprint
             ),
-            select(sa_cast(ClusterORM.id, String).label("id"), literal("cluster").label("source"))
-            .join(ClusterORM.ssh_settings)
-            .where(ClusterSshSettingsORM.public_auth_key_fingerprint == fingerprint),
+            select(sa_cast(ClusterSshSettingsORM.id, String).label("id"), literal("cluster").label("source"))
+            .where(ClusterSshSettingsORM.public_host_key_fingerprint == fingerprint),
         )
         async with self.session_maker() as session:
             result = await session.execute(stmt)
