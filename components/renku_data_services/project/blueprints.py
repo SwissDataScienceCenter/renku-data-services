@@ -280,7 +280,7 @@ class ProjectsBP(CustomBlueprint):
         @only_authenticated
         async def _delete(_: Request, user: base_models.APIUser, project_id: ULID) -> HTTPResponse:
             # TODO: handle project storage deletion
-            await self.project_repo.delete_project(user=user, project_id=project_id)
+            await self.project_repo.delete_project(user=user, project_id=project_id, k8s_client=self.k8s_client)
             return HTTPResponse(status=204)
 
         return "/projects/<project_id:ulid>", ["DELETE"], _delete

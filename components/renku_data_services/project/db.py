@@ -7,7 +7,7 @@ import random
 import string
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Concatenate, ParamSpec, Protocol, TypeVar
+from typing import TYPE_CHECKING, Concatenate, ParamSpec, Protocol, TypeVar
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import ColumnElement, Select, delete, distinct, func, or_, select, update
@@ -42,6 +42,9 @@ from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.users.db import UserRepo
 from renku_data_services.users.orm import UserORM
 from renku_data_services.utils.core import with_db_transaction
+
+if TYPE_CHECKING:
+    from renku_data_services.notebooks.api.classes.k8s_client import NotebookK8sClient
 
 
 class AppsCleanupProtocol(Protocol):
@@ -409,7 +412,12 @@ class ProjectRepository:
     @Authz.authz_change(AuthzOperation.delete, ResourceType.project)
     @update_search_document
     async def delete_project(
-        self, user: base_models.APIUser, project_id: ULID, *, session: AsyncSession | None = None
+        self,
+        user: base_models.APIUser,
+        project_id: ULID,
+        k8s_client: NotebookK8sClient,
+        *,
+        session: AsyncSession | None = None,
     ) -> models.DeletedProject | None:
         """Delete a project."""
         if not session:
@@ -436,7 +444,13 @@ class ProjectRepository:
         )
         dcs = [e for e in dcs.scalars().all() if e]
 
-        # TODO: here
+        storage = await self.project_storage_v2_repo.get_project_storage_from_project_id_or_none(
+            session=session, user=user, project_id=project_id
+        )
+        if storage is not None:
+            await self.project_storage_v2_repo.delete_project_storage(
+                k8s_client=k8s_client, session=session, user=user, storage_id=storage.id
+            )
 
         await session.execute(delete(schemas.ProjectORM).where(schemas.ProjectORM.id == project_id))
 
