@@ -14,7 +14,11 @@ from syrupy.filters import props
 from renku_data_services import errors
 from renku_data_services.data_api.dependencies import DependencyManager
 from renku_data_services.session.config import BuildsConfig
-from renku_data_services.session.constants import BUILD_DEFAULT_OUTPUT_PRIVATE_IMAGE_PREFIX, BUILD_RUN_GVK
+from renku_data_services.session.constants import (
+    APP_PRIVATE_REPOSITORY_MESSAGE,
+    BUILD_DEFAULT_OUTPUT_PRIVATE_IMAGE_PREFIX,
+    BUILD_RUN_GVK,
+)
 from renku_data_services.session.models import (
     EnvVar,
     SessionLauncherDataConnectorPolicyName,
@@ -22,7 +26,7 @@ from renku_data_services.session.models import (
 )
 from renku_data_services.users.models import UserInfo
 from test.bases.renku_data_services.data_api.utils import merge_headers
-from test.utils import KindCluster, MemberContext
+from test.utils import FakeGitRepositoriesRepository, KindCluster, MemberContext
 
 BuildRun = new_class(
     kind=BUILD_RUN_GVK.kind,
@@ -3228,3 +3232,85 @@ async def test_starting_session_with_ssh_build_environment(
     assert session is not None
     assert session.spec.authentication is None
     assert session.spec.ingress is None
+
+
+@pytest.fixture
+def fake_git_repositories(app_manager: DependencyManager, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = app_manager.session_repo.git_repositories_repo
+    fake = FakeGitRepositoriesRepository(
+        session_maker=repo.session_maker,
+        oauth_client_factory=repo.oauth_client_factory,
+        internal_gitlab_url=repo.internal_gitlab_url,
+        enable_internal_gitlab=repo.enable_internal_gitlab,
+    )
+    monkeypatch.setattr(app_manager.session_repo, "git_repositories_repo", fake)
+
+
+def _build_launcher_payload(project_id: str, repository: str, launcher_type: str) -> dict[str, Any]:
+    return {
+        "name": "Build launcher",
+        "project_id": project_id,
+        "launcher_type": launcher_type,
+        "environment": {
+            "environment_image_source": "build",
+            "repository": repository,
+            "builder_variant": "python",
+            "frontend_variant": "vscodium",
+        },
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "launcher_type,repository,expected_status_code",
+    [
+        ("app", "https://github.com/SwissDataScienceCenter/private", 422),
+        ("app", "https://github.com/SwissDataScienceCenter/renku", 201),
+        ("interactive", "https://github.com/SwissDataScienceCenter/private", 201),
+    ],
+)
+async def test_post_build_launcher_app_requires_public_repository(
+    sanic_client: SanicASGITestClient,
+    fake_git_repositories,
+    user_headers,
+    create_project,
+    launcher_type,
+    repository,
+    expected_status_code,
+) -> None:
+    project = await create_project(sanic_client, "Some project", visibility="public", repositories=[repository])
+
+    payload = _build_launcher_payload(project["id"], repository, launcher_type)
+    _, res = await sanic_client.post("/api/data/session_launchers", headers=user_headers, json=payload)
+
+    assert res.status_code == expected_status_code, res.text
+    if expected_status_code == 422:
+        assert APP_PRIVATE_REPOSITORY_MESSAGE in res.text
+
+
+@pytest.mark.asyncio
+async def test_patch_app_launcher_to_private_repository(
+    sanic_client: SanicASGITestClient,
+    fake_git_repositories,
+    user_headers,
+    create_project,
+) -> None:
+    public_repo = "https://github.com/SwissDataScienceCenter/renku"
+    private_repo = "https://github.com/SwissDataScienceCenter/private"
+    project = await create_project(
+        sanic_client, "Some project", visibility="public", repositories=[public_repo, private_repo]
+    )
+    payload = _build_launcher_payload(project["id"], public_repo, "app")
+    _, res = await sanic_client.post("/api/data/session_launchers", headers=user_headers, json=payload)
+    assert res.status_code == 201, res.text
+    launcher_id = res.json["id"]
+
+    patch = {"environment": {"build_parameters": {"repository": private_repo}}}
+    _, res = await sanic_client.patch(f"/api/data/session_launchers/{launcher_id}", headers=user_headers, json=patch)
+
+    assert res.status_code == 422, res.text
+    assert APP_PRIVATE_REPOSITORY_MESSAGE in res.text
+
+    _, res = await sanic_client.get(f"/api/data/session_launchers/{launcher_id}", headers=user_headers)
+    assert res.status_code == 200, res.text
+    assert res.json["environment"]["build_parameters"]["repository"] == public_repo
