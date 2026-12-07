@@ -405,10 +405,8 @@ async def test_delete_project_triggers_project_storage_deletion(
 
     _, res = await sanic_client.delete(f"/api/data/projects/{project_id}", headers=user_headers)
 
-    assert res.status_code == 0, res.text
-    assert res.json is None
+    assert res.status_code == 204, res.text
 
     _, res = await sanic_client.get(f"/api/data/storages/{ps_id}", headers=user_headers)
 
-    assert res.status_code == 0, res.text
-    assert res.json is None
+    assert res.status_code == 404, res.text
