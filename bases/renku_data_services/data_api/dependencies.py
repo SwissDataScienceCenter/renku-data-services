@@ -292,11 +292,23 @@ class DependencyManager:
             authz=authz,
         )
 
+        storage_flavor_repo = StorageFlavorRepository()
+        storage_quota_repo = StorageQuotaRepository(
+            storage_flavor_repo=storage_flavor_repo,
+            authz=authz,
+        )
+        project_storage_v2_repo = ProjectStorageV2Repository(
+            session_maker=config.db.async_session_maker,
+            storage_quota_repo=storage_quota_repo,
+            authz=authz,
+        )
+
         project_repo = ProjectRepository(
             session_maker=config.db.async_session_maker,
             authz=authz,
             group_repo=group_repo,
             search_updates_repo=search_updates_repo,
+            project_storage_v2_repo=project_storage_v2_repo,
         )
 
         k8s_db_cache = K8sDbCache(config.db.async_session_maker)
@@ -525,16 +537,6 @@ class DependencyManager:
             authz=authz,
             builds_config=config.builds,
             git_repositories_repo=git_repositories_repo,
-        )
-        storage_flavor_repo = StorageFlavorRepository()
-        storage_quota_repo = StorageQuotaRepository(
-            storage_flavor_repo=storage_flavor_repo,
-            authz=authz,
-        )
-        project_storage_v2_repo = ProjectStorageV2Repository(
-            session_maker=config.db.async_session_maker,
-            storage_quota_repo=storage_quota_repo,
-            authz=authz,
         )
         return cls(
             config,

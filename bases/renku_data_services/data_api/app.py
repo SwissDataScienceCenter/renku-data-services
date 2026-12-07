@@ -144,6 +144,7 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         session_repo=dm.session_repo,
         session_secret_repo=dm.project_session_secret_repo,
         metrics=dm.metrics,
+        k8s_client=dm.config.nb_config.k8s_v2_client,
     )
     project_session_secrets = ProjectSessionSecretBP(
         name="project_session_secrets",

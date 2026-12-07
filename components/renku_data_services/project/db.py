@@ -38,6 +38,7 @@ from renku_data_services.session.core import (
     validate_unsaved_session_launcher,
 )
 from renku_data_services.session.db import SessionRepository
+from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.users.db import UserRepo
 from renku_data_services.users.orm import UserORM
 from renku_data_services.utils.core import with_db_transaction
@@ -59,11 +60,13 @@ class ProjectRepository:
         session_maker: Callable[..., AsyncSession],
         group_repo: GroupRepository,
         search_updates_repo: SearchUpdatesRepo,
+        project_storage_v2_repo: ProjectStorageV2Repository,
         authz: Authz,
     ) -> None:
         self.session_maker = session_maker
         self.group_repo: GroupRepository = group_repo
         self.search_updates_repo: SearchUpdatesRepo = search_updates_repo
+        self.project_storage_v2_repo = project_storage_v2_repo
         self.authz = authz
         self.apps_cleanup: AppsCleanupProtocol | None = None
 
