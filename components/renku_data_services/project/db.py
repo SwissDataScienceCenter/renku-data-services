@@ -433,6 +433,8 @@ class ProjectRepository:
         )
         dcs = [e for e in dcs.scalars().all() if e]
 
+        # TODO: here
+
         await session.execute(delete(schemas.ProjectORM).where(schemas.ProjectORM.id == project_id))
 
         if dcs != []:
