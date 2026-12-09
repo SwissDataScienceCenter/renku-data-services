@@ -149,7 +149,6 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         session_repo=dm.session_repo,
         session_secret_repo=dm.project_session_secret_repo,
         metrics=dm.metrics,
-        project_storage_k8s=dm.project_storage_k8s,
     )
     project_session_secrets = ProjectSessionSecretBP(
         name="project_session_secrets",
@@ -237,7 +236,7 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         oauth_client_factory=dm.oauth_http_client_factory,
         project_repo=dm.project_repo,
         project_session_secret_repo=dm.project_session_secret_repo,
-        project_storage_repo=dm.project_storage_repo,
+        project_storage_v2_repo=dm.project_storage_v2_repo,
         rp_repo=dm.rp_repo,
         session_repo=dm.session_repo,
         user_repo=dm.kc_user_repo,
@@ -358,6 +357,7 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
     project_storages_v2 = ProjectStorageV2BP(
         name="project_storages_v2",
         url_prefix=url_prefix,
+        k8s_client=dm.config.nb_config.k8s_v2_client,
         project_storage_v2_repo=dm.project_storage_v2_repo,
         authenticator=dm.authenticator,
         session_maker=dm.config.db.async_session_maker,
