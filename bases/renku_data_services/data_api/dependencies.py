@@ -40,6 +40,8 @@ from renku_data_services.crc.db import (
     QuotaRepository,
     ResourceFlavorRepository,
     ResourcePoolRepository,
+    StorageFlavorRepository,
+    StorageQuotaRepository,
 )
 from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.data_api.config import Config
@@ -95,8 +97,7 @@ from renku_data_services.session.constants import BUILD_RUN_GVK, TASK_RUN_GVK
 from renku_data_services.session.db import SessionRepository
 from renku_data_services.session.k8s_client import ShipwrightClient
 from renku_data_services.ssh_proxy.core import SSHSessionAuthorize
-from renku_data_services.storage.db import ProjectStorageRepository
-from renku_data_services.storage.project_storage_k8s import ProjectStorageK8s
+from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.storage.rclone import RCloneValidator
 from renku_data_services.users.db import SSHKeyRepository, UserPreferencesRepository
 from renku_data_services.users.db import UserRepo as KcUserRepo
@@ -204,8 +205,9 @@ class DependencyManager:
     secret_client: K8sSecretClient
     internal_token_mint: RenkuSelfTokenMint
     internal_scope_verifier: ScopeVerifier
-    project_storage_k8s: ProjectStorageK8s
-    project_storage_repo: ProjectStorageRepository
+    storage_flavor_repo: StorageFlavorRepository
+    storage_quota_repo: StorageQuotaRepository
+    project_storage_v2_repo: ProjectStorageV2Repository
 
     spec: dict[str, Any] = field(init=False, repr=False, default_factory=dict)
     app_name: str = "renku_data_services"
@@ -294,11 +296,23 @@ class DependencyManager:
             authz=authz,
         )
 
+        storage_flavor_repo = StorageFlavorRepository()
+        storage_quota_repo = StorageQuotaRepository(
+            storage_flavor_repo=storage_flavor_repo,
+            authz=authz,
+        )
+        project_storage_v2_repo = ProjectStorageV2Repository(
+            session_maker=config.db.async_session_maker,
+            storage_quota_repo=storage_quota_repo,
+            authz=authz,
+        )
+
         project_repo = ProjectRepository(
             session_maker=config.db.async_session_maker,
             authz=authz,
             group_repo=group_repo,
             search_updates_repo=search_updates_repo,
+            project_storage_v2_repo=project_storage_v2_repo,
         )
 
         k8s_db_cache = K8sDbCache(config.db.async_session_maker)
@@ -405,14 +419,6 @@ class DependencyManager:
         )
         resource_flavor_repo = ResourceFlavorRepository(
             session_maker=config.db.async_session_maker, quotas_repo=quota_repo
-        )
-        project_storage_k8s = ProjectStorageK8s(config.nb_config.k8s_v2_client)
-        project_storage_repo = ProjectStorageRepository(
-            session_maker=config.db.async_session_maker,
-            authz=authz,
-            project_repo=project_repo,
-            group_repo=group_repo,
-            project_storage_config=config.project_storage_config,
         )
         reprovisioning_repo = ReprovisioningRepository(session_maker=config.db.async_session_maker)
 
@@ -601,6 +607,7 @@ class DependencyManager:
             secret_client=secret_client,
             internal_token_mint=internal_token_mint,
             internal_scope_verifier=internal_scope_verifier,
-            project_storage_k8s=project_storage_k8s,
-            project_storage_repo=project_storage_repo,
+            storage_flavor_repo=storage_flavor_repo,
+            storage_quota_repo=storage_quota_repo,
+            project_storage_v2_repo=project_storage_v2_repo,
         )

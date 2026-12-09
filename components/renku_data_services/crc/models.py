@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields, replace
+from datetime import datetime
 from enum import StrEnum
 from math import ceil
 from typing import Any, Final, Optional, Protocol, Self
@@ -14,10 +15,12 @@ from ulid import ULID
 from renku_data_services import errors
 from renku_data_services.authz.models import MembershipChange
 from renku_data_services.base_models import ResetType
+from renku_data_services.base_models.bytesize import ByteSize
 from renku_data_services.base_models.core import ResourceType
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
 from renku_data_services.k8s.models import K8sPatch, K8sResourceQuota
 from renku_data_services.users.core import fingerprint_ssh_public_key
+from renku_data_services.utils.etag import compute_etag_from_fields, compute_etag_from_timestamp
 
 
 class ResourcesProtocol(Protocol):
@@ -769,3 +772,143 @@ class SshKeyPair:
 
     public_part: str
     private_part: str
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class UnsavedStorageFlavor:
+    """Unsaved storage flavor."""
+
+    k8s_storage_class_name: str
+    display_name: str
+    min_size_bytes: ByteSize
+    admin_documentation: str | None
+    documentation: str | None
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class StorageFlavor(UnsavedStorageFlavor):
+    """Storage flavor.
+
+    Storage flavors represent configurations for self-provisioned storage.
+    """
+
+    id: ULID
+    creation_date: datetime
+    updated_at: datetime
+
+    @property
+    def min_size(self) -> int:
+        """Minimum size (GiB)."""
+        return int(self.min_size_bytes.to_gibi())
+
+    @property
+    def etag(self) -> str:
+        """Entity tag value for this storage class instance."""
+        return compute_etag_from_timestamp(self.updated_at)
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class StorageFlavorPatch:
+    """Model for changes requested on a storage flavor."""
+
+    display_name: str | None
+    min_size_bytes: ByteSize | None
+    admin_documentation: str | None
+    documentation: str | None
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class UnsavedStorageQuota:
+    """Unsaved storage quota."""
+
+    resource_pool_id: int
+    storage_flavor_id: ULID
+    total_size_bytes: ByteSize
+    max_size_bytes: ByteSize
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class StorageQuota(UnsavedStorageQuota):
+    """Storage quota.
+
+    Storage quota represents allocated resources for self-provisioned storage.
+    """
+
+    id: ULID
+    storage_flavor: StorageFlavor
+    creation_date: datetime
+    updated_at: datetime
+
+    @property
+    def storage_flavor_display_name(self) -> str:
+        """Display name of the used storage flavor.
+
+        Note: this method allows converting `self` to an instance of apispec.StorageQuota.
+        """
+        return self.storage_flavor.display_name
+
+    @property
+    def storage_flavor_min_size(self) -> int:
+        """Minimum size from the used storage flavor.
+
+        Note: this method allows converting `self` to an instance of apispec.StorageQuota.
+        """
+        return self.storage_flavor.min_size
+
+    @property
+    def storage_flavor_documentation(self) -> str | None:
+        """Minimum size from the used storage flavor.
+
+        Note: this method allows converting `self` to an instance of apispec.StorageQuota.
+        """
+        return self.storage_flavor.documentation
+
+    @property
+    def total_size(self) -> int:
+        """Total size (GiB) of the quota."""
+        return int(self.total_size_bytes.to_gibi())
+
+    @property
+    def max_size(self) -> int:
+        """Maximum size (GiB) per storage in the quota."""
+        return int(self.max_size_bytes.to_gibi())
+
+    @property
+    def etag(self) -> str:
+        """Entity tag value for this storage class instance."""
+        return compute_etag_from_fields(self.updated_at, self.storage_flavor.etag)
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class StorageQuotaPatch:
+    """Model for changes requested on a storage quota."""
+
+    total_size_bytes: ByteSize | None
+    max_size_bytes: ByteSize | None
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class StorageQuotaResources:
+    """Model for reporting resource consumption of a storage quota."""
+
+    id: ULID
+    """The ID of the storage quota."""
+
+    allocated_size_bytes: ByteSize
+    requested_size_bytes: ByteSize
+    free_size_bytes: ByteSize
+
+    @property
+    def allocated_size(self) -> int:
+        """Allocated size (GiB) of the quota."""
+        return int(self.allocated_size_bytes.to_gibi())
+
+    @property
+    def requested_size(self) -> int:
+        """Requested size (GiB) of the quota."""
+        return int(self.requested_size_bytes.to_gibi())
+
+    @property
+    def free_size(self) -> int:
+        """Free size (GiB) of the quota."""
+        return int(self.free_size_bytes.to_gibi())
