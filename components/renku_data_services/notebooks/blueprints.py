@@ -302,6 +302,7 @@ class NotebooksNewBP(CustomBlueprint):
         @validate(json=apispec.SessionAuthorizeRequest)
         async def _authorize(_: Request, user: base_models.APIUser, body: apispec.SessionAuthorizeRequest, session_id: str) -> JSONResponse:
             if SSH_PROXY_ROLE not in user.roles:
+                logger.debug(f"No {SSH_PROXY_ROLE} in user roles: {user.roles}")
                 raise errors.ForbiddenError()
 
             session_data = await self.ssh_authorize.authorize_session_or_remote_cluster_access(
