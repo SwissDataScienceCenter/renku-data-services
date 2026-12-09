@@ -26,10 +26,6 @@ from renku_data_services.notifications.db import NotificationsRepository
 from renku_data_services.persisted_logs.collector import PersistedLogsCollector
 from renku_data_services.project.db import ProjectRepository
 from renku_data_services.resource_usage.core import (
-    DefaultResourcesRequestRecorder,
-    NoopResourcesRequestRecorder,
-    ResourceRequestsFetch,
-    ResourcesRequestRecorder,
     ResourceUsageService,
 )
 from renku_data_services.resource_usage.db import ResourceRequestsRepo
@@ -62,7 +58,6 @@ class DependencyManager:
     kc_api: IKeycloakAPI
     session_tasks: SessionTasks
     capacity_reservation_tasks: CapacityReservationTasks
-    resource_requests_recorder: ResourcesRequestRecorder
     k8s_client: K8sClusterClientsPool
     notifications_repo: NotificationsRepository
     resource_usage_service: ResourceUsageService
@@ -147,16 +142,6 @@ class DependencyManager:
             metering_client = OpenMeterClient(cfg.openmeter)
         resource_usage_service = ResourceUsageService(repo=resource_requests_repo, metering_client=metering_client)
 
-        resource_requests_recorder: ResourcesRequestRecorder
-        if cfg.enable_resource_request_tracking:
-            resource_requests_recorder = DefaultResourcesRequestRecorder(
-                repo=resource_requests_repo,
-                fetch=ResourceRequestsFetch(k8s_client),
-            )
-        else:
-            logger.warning("Resource request tracking is disabled!")
-            resource_requests_recorder = NoopResourcesRequestRecorder()
-
         notifications_repo = NotificationsRepository(
             session_maker=cfg.db.async_session_maker,
             alertmanager_webhook_role=cfg.alertmanager_webhook_role,
@@ -194,7 +179,6 @@ class DependencyManager:
             kc_api=kc_api,
             session_tasks=session_tasks,
             capacity_reservation_tasks=capacity_reservation_tasks,
-            resource_requests_recorder=resource_requests_recorder,
             k8s_client=k8s_client,
             notifications_repo=notifications_repo,
             resource_usage_service=resource_usage_service,

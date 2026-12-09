@@ -7,18 +7,15 @@ from sanic.response import JSONResponse
 from sanic_ext import validate
 
 from renku_data_services import base_models, errors
-from renku_data_services.base_api.auth import authenticate, only_admins
+from renku_data_services.base_api.auth import authenticate, only_admins, only_authenticated
 from renku_data_services.base_api.blueprint import CustomBlueprint
 from renku_data_services.base_api.misc import BlueprintFactoryResponse, validate_db_ids
 from renku_data_services.base_models.validation import validated_json
 from renku_data_services.crc.db import ResourcePoolRepository
 from renku_data_services.resource_usage import apispec
-from renku_data_services.resource_usage.core import (
-    ResourceUsageService,
-    validate_resource_class_costs_put,
-)
+from renku_data_services.resource_usage.core import ResourceUsageService
 from renku_data_services.resource_usage.db import ResourceRequestsRepo
-from renku_data_services.resource_usage.model import Credit
+from renku_data_services.resource_usage.model import Credit, ResourcePoolLimitsWithUsage
 
 
 @dataclass(kw_only=True)
@@ -52,16 +49,30 @@ class ResourceUsageBP(CustomBlueprint):
         """Get resource pool limits."""
 
         @authenticate(self.authenticator)
-        @only_admins
+        @only_authenticated
         @validate_db_ids
-        async def _get(_: Request, user: base_models.APIUser, resource_pool_id: int) -> JSONResponse:
-            result = await self.rr_svc.get_limits(resource_pool_id)
+        @validate(query=apispec.ResourcePoolsResourcePoolIdLimitsGetParametersQuery)
+        async def _get(
+            _: Request,
+            user: base_models.AuthenticatedAPIUser,
+            resource_pool_id: int,
+            query: apispec.ResourcePoolsResourcePoolIdLimitsGetParametersQuery,
+        ) -> JSONResponse:
+            # Validate that the resource pool exists and the user has access to it
+            await self.rp_repo.get_resource_pool(api_user=user, resource_pool_id=resource_pool_id)
+
+            user_id_limits = query.user_id or user.id
+            if not user.is_admin and user_id_limits != user.id:
+                raise errors.UnauthorizedError(
+                    message="Users can only see their own resource limits.",
+                    detail="Leave the user_id query blank or use your own user ID in it.",
+                )
+
+            result = await self.rr_svc.get_limits_with_usage(resource_pool_id, query.user_id)
             if result:
                 return validated_json(
-                    apispec.ResourcePoolLimits,
-                    apispec.ResourcePoolLimits(
-                        total_limit=result.total_limit.value, user_limit=result.user_limit.value, pool_id=result.pool_id
-                    ),
+                    apispec.ResourcePoolLimitsWithUsage,
+                    _pool_limits_to_apispec(result),
                 )
             else:
                 raise errors.MissingResourceError()
@@ -80,66 +91,11 @@ class ResourceUsageBP(CustomBlueprint):
 
         return "/resource_pools/<resource_pool_id>/limits", ["DELETE"], _delete
 
-    def put_class_costs(self) -> BlueprintFactoryResponse:
-        """Set resource class cost."""
-
-        @authenticate(self.authenticator)
-        @only_admins
-        @validate_db_ids
-        @validate(json=apispec.ResourceClassCostPut)
-        async def _put(
-            _: Request,
-            user: base_models.APIUser,
-            resource_pool_id: int,
-            class_id: int,
-            body: apispec.ResourceClassCostPut,
-        ) -> HTTPResponse:
-            costs = validate_resource_class_costs_put(class_id, body=body)
-            result = await self.rr_repo.set_resource_class_costs(costs)
-            if not result:
-                raise errors.MissingResourceError()
-            else:
-                return validated_json(apispec.ResourceClassCostPut, body)
-
-        return "/resource_pools/<resource_pool_id>/classes/<class_id>/cost", ["PUT"], _put
-
-    def get_class_cost(self) -> BlueprintFactoryResponse:
-        """Get resource class costs."""
-
-        @authenticate(self.authenticator)
-        @only_admins
-        @validate_db_ids
-        async def _get(_: Request, user: base_models.APIUser, resource_pool_id: int, class_id: int) -> JSONResponse:
-            result = await self.rr_repo.find_resource_class_costs(resource_pool_id, class_id)
-            if result:
-                return validated_json(
-                    apispec.ResourceClassCost,
-                    apispec.ResourceClassCost(
-                        resource_pool_id=resource_pool_id, resource_class_id=class_id, cost=result.cost.value
-                    ),
-                )
-            else:
-                raise errors.MissingResourceError()
-
-        return "/resource_pools/<resource_pool_id>/classes/<class_id>/cost", ["GET"], _get
-
-    def delete_class_cost(self) -> BlueprintFactoryResponse:
-        """Delete resource class costs limits."""
-
-        @authenticate(self.authenticator)
-        @only_admins
-        @validate_db_ids
-        async def _delete(_: Request, user: base_models.APIUser, resource_pool_id: int, class_id: int) -> HTTPResponse:
-            await self.rr_repo.delete_resource_class_costs(class_id)
-            return empty()
-
-        return "/resource_pools/<resource_pool_id>/classes/<class_id>/cost", ["DELETE"], _delete
-
     def get_pool_usage(self) -> BlueprintFactoryResponse:
         """Get usage of a pool."""
 
         @authenticate(self.authenticator)
-        @only_admins
+        @only_authenticated
         @validate_db_ids
         @validate(query=apispec.ResourcePoolsResourcePoolIdUsageGetParametersQuery)
         async def _get(
@@ -151,23 +107,23 @@ class ResourceUsageBP(CustomBlueprint):
             # Validate that the resource pool exists and the user has access to it
             await self.rp_repo.get_resource_pool(api_user=user, resource_pool_id=resource_pool_id)
 
-            result = await self.rr_svc.get_usage_with_limits(
-                resource_pool_id, query.user_id, query.start_date, query.end_date
-            )
+            user_id_usage = query.user_id or user.id
+            if not user.is_admin and user_id_usage != user.id:
+                raise errors.UnauthorizedError(
+                    message="Users can only see their own resource usage.",
+                    detail="Leave the user_id query blank or use your own user ID in it.",
+                )
+
+            result = await self.rr_svc.get_usage(resource_pool_id, user_id_usage, query.start_date, query.end_date)
             if result:
-                output = apispec.ResourcePoolUsageLimits(
-                    total_usage=result.total_usage.value,
-                    pool_limits=apispec.ResourcePoolLimits(
-                        pool_id=result.pool_limits.pool_id,
-                        total_limit=result.pool_limits.total_limit.value,
-                        user_limit=result.pool_limits.user_limit.value,
-                    ),
-                    user_usage=result.user_usage.value if result.user_usage is not None else None,
-                    start_date=result.start_date,
-                    end_date=result.end_date,
+                output = apispec.ResourcePoolUsage(
+                    total_usage=result.total_usage.value.value,
+                    user_usage=result.user_usage.value.value if result.user_usage is not None else None,
+                    start_date=result.total_usage.period.start,
+                    end_date=result.total_usage.period.end,
                 )
                 return validated_json(
-                    apispec.ResourcePoolUsageLimits,
+                    apispec.ResourcePoolUsage,
                     output,
                 )
             else:
@@ -176,3 +132,21 @@ class ResourceUsageBP(CustomBlueprint):
                 )
 
         return "/resource_pools/<resource_pool_id>/usage", ["GET"], _get
+
+
+def _pool_limits_to_apispec(limits: ResourcePoolLimitsWithUsage) -> apispec.ResourcePoolLimitsWithUsage:
+    return apispec.ResourcePoolLimitsWithUsage(
+        pool_id=limits.pool_id,
+        total_limit=apispec.ResourceLimitWithUsage(
+            limit=limits.total.limit.value,
+            start_date=limits.total.period.start,
+            end_date=limits.total.period.end,
+            usage=limits.total.usage.value if limits.total.usage is not None else None,
+        ),
+        user_limit=apispec.ResourceLimitWithUsage(
+            limit=limits.user.limit.value,
+            start_date=limits.user.period.start,
+            end_date=limits.user.period.end,
+            usage=limits.user.usage.value if limits.user.usage is not None else None,
+        ),
+    )

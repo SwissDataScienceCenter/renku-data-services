@@ -286,7 +286,6 @@ class TestDependencyManager(DependencyManager):
         rp_repo = ResourcePoolRepository(
             session_maker=config.db.async_session_maker,
             quotas_repo=quota_repo,
-            resource_usage_service=resource_usage_service,
             authz=authz,
             resource_requests_repo=resource_requests_repo,
             member_repo=member_repo,
@@ -402,8 +401,6 @@ class TestDependencyManager(DependencyManager):
             session_maker=config.db.async_session_maker, cluster_repo=cluster_repo
         )
         occurrence_repo = OccurrenceRepository(session_maker=config.db.async_session_maker)
-        resource_requests_repo = ResourceRequestsRepo(session_maker=config.db.async_session_maker)
-        resource_usage_service = ResourceUsageService(resource_requests_repo)
         session_logs_repo = AmaltheaSessionPersistedLogsReadRepository(authz=authz)
         build_logs_repo = ImageBuildPersistedLogsReadRepository(
             authz=authz,

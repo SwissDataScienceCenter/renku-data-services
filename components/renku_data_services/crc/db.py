@@ -49,7 +49,6 @@ from renku_data_services.crc.orm import ClusterORM
 from renku_data_services.k8s.client_interfaces import PriorityClassClient, ResourceQuotaClient
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
 from renku_data_services.k8s.models import DeletePropagationPolicy, K8sPriorityClass
-from renku_data_services.resource_usage.core import ResourceUsageService
 from renku_data_services.resource_usage.db import ResourceRequestsRepo
 from renku_data_services.users.db import UserRepo
 from renku_data_services.utils.core import with_db_transaction
@@ -202,13 +201,11 @@ class ResourcePoolQueryRepository:
         session_maker: Callable[..., AsyncSession],
         quotas_repo: QuotaRepository,
         authz: Authz | None,
-        resource_usage_service: ResourceUsageService | None = None,
         resource_requests_repo: ResourceRequestsRepo | None = None,
     ):
         self.session_maker = session_maker
         self.quotas_repo = quotas_repo
         self.authz = authz
-        self.resource_usage_service = resource_usage_service
         self.resource_requests_repo = resource_requests_repo
 
     async def get_quota_ids(self) -> list[tuple[str, ClusterId]]:
@@ -355,41 +352,7 @@ class ResourcePoolQueryRepository:
             rp: schemas.ResourcePoolORM
             for rp in res.scalars().all():
                 quota = await self.quotas_repo.get_quota(rp.quota, rp.get_cluster_id())
-                credits_used = None
-                usage = None
-                remaining_quota = None
-                enforcement_enabled = any([c.quota_enforced for c in rp.classes])
-                # TODO: Enable resource usage reporting broadly when the resource usage
-                # tracking / queries are more performant.
-                if self.resource_usage_service and api_user.is_authenticated and enforcement_enabled:
-                    usage = await self.resource_usage_service.get_current_usage_with_limits(rp.id, api_user.id)
-                    remaining_quota = self.resource_usage_service.get_remaining_quota(usage)
-                    if usage:
-                        credits_used = usage.user_usage  # NOTE: maybe remaining credits is more relevant
-
-                rp_model = rp.dump(quota, criteria, credits_used)
-
-                if self.resource_requests_repo and self.resource_usage_service:
-                    updated_classes = []
-                    for resource_class in rp_model.classes:
-                        resource_class_cost = await self.resource_requests_repo.find_resource_class_costs(
-                            rp.id, resource_class.id
-                        )
-                        usage_hours_remaining, usage_hours_total = self.resource_usage_service.calculate_usage_hours(
-                            resource_class_cost,
-                            usage,
-                            remaining_quota,
-                        )
-                        updated_class = replace(
-                            resource_class,
-                            usage_hours_remaining=usage_hours_remaining,
-                            usage_hours_total=usage_hours_total,
-                        )
-                        updated_classes.append(updated_class)
-
-                    rp_model = replace(rp_model, classes=updated_classes)
-
-                output.append(rp_model)
+                output.append(rp.dump(quota, criteria))
             return output
 
     async def get_classes(
@@ -444,7 +407,6 @@ class ResourcePoolRepository(_Base):
         session_maker: Callable[..., AsyncSession],
         quotas_repo: QuotaRepository,
         authz: Authz,
-        resource_usage_service: ResourceUsageService | None = None,
         resource_requests_repo: ResourceRequestsRepo | None = None,
         member_repo: MemberRepository | None = None,
     ):
@@ -453,7 +415,6 @@ class ResourcePoolRepository(_Base):
             session_maker,
             quotas_repo,
             self.authz,
-            resource_usage_service=resource_usage_service,
             resource_requests_repo=resource_requests_repo,
         )
         self.__cluster_repo = ClusterRepository(session_maker=self.session_maker)

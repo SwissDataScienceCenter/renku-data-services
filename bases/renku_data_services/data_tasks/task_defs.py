@@ -1,7 +1,8 @@
 """The task definitions in form of coroutines."""
 
 import asyncio
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime
 
 from authzed.api.v1 import (
     Consistency,
@@ -31,6 +32,7 @@ from renku_data_services.k8s.models import K8sObject, K8sObjectFilter
 from renku_data_services.namespace.models import NamespaceKind
 from renku_data_services.notebooks.constants import AMALTHEA_SESSION_GVK
 from renku_data_services.notifications.models import UnsavedAlert
+from renku_data_services.resource_usage.model import ResourcePoolLimitsWithUsage, to_utc
 from renku_data_services.solr.entity_schema import all_migrations
 from renku_data_services.solr.solr_client import DefaultSolrClient
 from renku_data_services.solr.solr_migrate import SchemaMigrator
@@ -459,14 +461,6 @@ async def migrate_quota_priority_classes(dm: DependencyManager) -> None:
         await asyncio.sleep(dm.config.long_task_period_s)
 
 
-async def record_resource_requests(dm: DependencyManager) -> None:
-    """Periodically record all resource requests."""
-    interval_seconds = 600
-    while True:
-        await dm.resource_requests_recorder.record_resource_requests(timedelta(seconds=interval_seconds))
-        await asyncio.sleep(interval_seconds)
-
-
 def _extract_session_quota_metadata(session: K8sObject) -> tuple[str, str, int, int | None] | None:
     """Extract session name, user id, resource pool id and resource class id from an AmaltheaSession object."""
     manifest = session.manifest
@@ -492,8 +486,46 @@ def _extract_session_quota_metadata(session: K8sObject) -> tuple[str, str, int, 
     return session.name, user_id, resource_pool_id, resource_class_id
 
 
+@dataclass(frozen=True)
+class _RemainingQuota:
+    """The fraction (0 to 1) of a quota that is left and when that quota resets (None if it never resets)."""
+
+    fraction: float
+    resets_at: datetime | None
+
+
+def _remaining_quota(limits: ResourcePoolLimitsWithUsage) -> _RemainingQuota | None:
+    """The remaining quota for the tighter of the per-user and total pool limits.
+
+    Unlimited limits and limits whose usage is unknown are ignored. Returns None if no limit applies.
+    When both limits have the same fraction left, the one that resets last is used, since the user has to
+    wait for both to reset.
+    """
+    candidates: list[_RemainingQuota] = []
+    for limit in (limits.user, limits.total):
+        if limit.limit.is_unlimited() or limit.usage is None:
+            continue
+        # A zero limit means no allowance at all
+        fraction = 0.0 if limit.limit.value == 0 else (limit.limit - limit.usage).value / limit.limit.value
+        candidates.append(_RemainingQuota(fraction=fraction, resets_at=limit.period.end))
+    if not candidates:
+        return None
+    return min(
+        candidates,
+        key=lambda q: (q.fraction, -(q.resets_at.timestamp() if q.resets_at else float("inf"))),
+    )
+
+
+def _quota_reset_message(resets_at: datetime | None) -> str:
+    """A sentence telling the user when the quota resets, empty if it never resets."""
+    reset_time = to_utc(resets_at)
+    if reset_time is None:
+        return ""
+    return f" The quota resets on {reset_time.strftime('%Y-%m-%d %H:%M')} UTC."
+
+
 async def _check_session_quota_and_send_alerts(dm: DependencyManager) -> None:
-    """Check all active sessions and send alerts if the remaining user quota is below threshold."""
+    """Check all active sessions and send alerts if the remaining user quota is below the configured percentage."""
     admin_user = InternalServiceAdmin(id=ServiceAdminId.capacity_reservation)
     session_filter = K8sObjectFilter(gvk=AMALTHEA_SESSION_GVK)
 
@@ -505,12 +537,15 @@ async def _check_session_quota_and_send_alerts(dm: DependencyManager) -> None:
 
             session_name, user_id, resource_pool_id, resource_class_id = metadata
 
-            usage = await dm.resource_usage_service.get_current_usage_with_limits(resource_pool_id, user_id)
-            remaining_quota = dm.resource_usage_service.get_remaining_quota(usage)
-            if remaining_quota is None:
+            limits = await dm.resource_usage_service.get_limits_with_usage(resource_pool_id, user_id)
+            if limits is None:
                 continue
+            remaining = _remaining_quota(limits)
+            if remaining is None:
+                continue
+            reset_message = _quota_reset_message(remaining.resets_at)
 
-            if remaining_quota <= 0:
+            if remaining.fraction <= 0:
                 message = f"Your session {session_name} in resource pool {resource_pool_id} has exhausted its quota"
                 log_message = (
                     f"Session {session_name} for user {user_id} has exhausted its quota in resource pool "
@@ -533,18 +568,21 @@ async def _check_session_quota_and_send_alerts(dm: DependencyManager) -> None:
                     event_type="session_quota_exhausted",
                     session_name=session_name,
                     title=title,
-                    message=message,
+                    message=f"{message}.{reset_message}",
                 )
                 await dm.notifications_repo.create_or_update_alert(user=admin_user, alert=hibernation_alert)
                 logger.info(log_message)
 
-            elif remaining_quota <= dm.config.session_quota_alert_remaining_threshold:
+            elif remaining.fraction * 100 < dm.config.session_quota_alert_remaining_percent:
                 alert = UnsavedAlert(
                     user_id=user_id,
                     event_type="session_quota_low",
                     session_name=session_name,
                     title="Session quota running low",
-                    message=f"Only {remaining_quota} units of your quota remain in resource pool {resource_pool_id}.",
+                    message=(
+                        f"Only {remaining.fraction:.1%} of your quota remains in resource pool {resource_pool_id}."
+                        f"{reset_message}"
+                    ),
                 )
                 await dm.notifications_repo.create_or_update_alert(user=admin_user, alert=alert)
                 logger.info(f"Created quota alert for user {user_id}, session {session_name}")
@@ -610,7 +648,6 @@ def all_tasks(dm: DependencyManager) -> TaskDefininions:
             "activate_capacity_reservations": lambda: activate_capacity_reservations(dm),
             "monitor_capacity_reservations": lambda: monitor_capacity_reservations(dm),
             "cleanup_orphaned_capacity_reservations": lambda: cleanup_orphaned_capacity_reservations(dm),
-            "record_resource_requests": lambda: record_resource_requests(dm),
             "migrate_quota_priority_classes": lambda: migrate_quota_priority_classes(dm),
             "monitor_session_quota_and_send_alerts": lambda: monitor_session_quota_and_send_alerts(dm),
             "collect_persisted_logs": lambda: collect_persisted_logs(dm),

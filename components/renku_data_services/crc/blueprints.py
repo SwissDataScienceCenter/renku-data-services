@@ -184,7 +184,6 @@ class ResourcePoolsBP(CustomBlueprint):
             hibernation_warning_period=rp.hibernation_warning_period,
             cluster_id=rp.cluster.id if rp.cluster is not None else None,
             platform=rp.platform,
-            credits_used=rp.credits_used,
             cpu_limit_factor=rp.cpu_limit_factor,
         )
 

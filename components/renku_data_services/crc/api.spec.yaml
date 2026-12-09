@@ -1745,10 +1745,6 @@ components:
           properties:
             matching:
               type: boolean
-            usage_hours_remaining:
-              $ref: "#/components/schemas/UsageHoursRemaining"
-            usage_hours_total:
-              $ref: "#/components/schemas/UsageHoursTotal"
       example:
         name: "resource class"
         default: true
@@ -2065,8 +2061,6 @@ components:
           $ref: "#/components/schemas/Ulid"
         platform:
           $ref: "#/components/schemas/RuntimePlatform"
-        credits_used:
-          $ref: "#/components/schemas/CreditsUsed"
         cpu_limit_factor:
           $ref: "#/components/schemas/CpuLimitFactor"
       required: ["classes", "name", "id", "public", "default", "platform"]
@@ -2387,24 +2381,6 @@ components:
       minimum: 0
       # Max value for int64 in postgres
       maximum: 9223372036854775807
-    UsageHoursRemaining:
-      type: number
-      format: double
-      description: Number of resource hours remaining for the user
-      example: 3.141
-      minimum: 0
-    UsageHoursTotal:
-      type: number
-      format: double
-      description: Total number of resource hours available to the user
-      example: 10
-      minimum: 0
-      default: null
-    CreditsUsed:
-      type: integer
-      description: Amount of the resource credits used so far
-      example: 300
-      minimum: 0
     Storage:
       type: integer
       description: Number of gigabytes of storage
