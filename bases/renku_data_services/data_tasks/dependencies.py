@@ -92,12 +92,7 @@ class DependencyManager:
             group_authz=authz,
             search_updates_repo=search_updates_repo,
         )
-        project_repo = ProjectRepository(
-            session_maker=cfg.db.async_session_maker,
-            group_repo=group_repo,
-            search_updates_repo=search_updates_repo,
-            authz=authz,
-        )
+
         user_repo = UserRepo(
             session_maker=cfg.db.async_session_maker,
             group_repo=group_repo,
@@ -202,6 +197,14 @@ class DependencyManager:
             k8s_client=ProjectStorageK8sClient(client=k8s_client),
             project_storage_v2_repo=project_storage_v2_repo,
             session_maker=cfg.db.async_session_maker,
+        )
+
+        project_repo = ProjectRepository(
+            session_maker=cfg.db.async_session_maker,
+            group_repo=group_repo,
+            search_updates_repo=search_updates_repo,
+            project_storage_v2_repo=project_storage_v2_repo,
+            authz=authz,
         )
 
         return cls(

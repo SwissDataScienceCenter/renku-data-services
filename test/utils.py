@@ -261,11 +261,22 @@ class TestDependencyManager(DependencyManager):
             metrics=metrics_mock,
             authz=authz,
         )
+        storage_flavor_repo = StorageFlavorRepository()
+        storage_quota_repo = StorageQuotaRepository(
+            storage_flavor_repo=storage_flavor_repo,
+            authz=authz,
+        )
+        project_storage_v2_repo = ProjectStorageV2Repository(
+            session_maker=config.db.async_session_maker,
+            storage_quota_repo=storage_quota_repo,
+            authz=authz,
+        )
         project_repo = ProjectRepository(
             session_maker=config.db.async_session_maker,
             authz=authz,
             group_repo=group_repo,
             search_updates_repo=search_updates_repo,
+            project_storage_v2_repo=project_storage_v2_repo,
         )
         member_repo = MemberRepository(
             session_maker=config.db.async_session_maker,
@@ -421,16 +432,6 @@ class TestDependencyManager(DependencyManager):
             )
             project_repo.apps_cleanup = apps_repo
             session_repo.apps_cleanup = apps_repo
-        storage_flavor_repo = StorageFlavorRepository()
-        storage_quota_repo = StorageQuotaRepository(
-            storage_flavor_repo=storage_flavor_repo,
-            authz=authz,
-        )
-        project_storage_v2_repo = ProjectStorageV2Repository(
-            session_maker=config.db.async_session_maker,
-            storage_quota_repo=storage_quota_repo,
-            authz=authz,
-        )
         return cls(
             config=config,
             k8s_client=client,

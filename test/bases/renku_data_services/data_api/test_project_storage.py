@@ -389,3 +389,24 @@ async def test_delete_project_storage_forbidden(
     _, res = await sanic_client.delete(f"/api/data/storages/{ps_id}", headers=member_1_headers)
 
     assert res.status_code == 403, res.text
+
+
+@pytest.mark.asyncio
+async def test_delete_project_triggers_project_storage_deletion(
+    sanic_client: SanicASGITestClient,
+    user_headers: dict[str, str],
+    create_project_storage,
+) -> None:
+    ps = await create_project_storage()
+    ps_id = ps["id"]
+    project_id = ps["project_id"]
+    _, res = await sanic_client.get(f"/api/data/projects/{project_id}", headers=user_headers)
+    assert res.status_code == 200, res.text
+
+    _, res = await sanic_client.delete(f"/api/data/projects/{project_id}", headers=user_headers)
+
+    assert res.status_code == 204, res.text
+
+    _, res = await sanic_client.get(f"/api/data/storages/{ps_id}", headers=user_headers)
+
+    assert res.status_code == 404, res.text
