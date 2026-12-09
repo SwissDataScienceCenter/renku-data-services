@@ -7,7 +7,7 @@ from sanic.response import JSONResponse
 from sanic_ext import validate
 
 from renku_data_services import base_models, errors
-from renku_data_services.base_api.auth import authenticate, only_admins
+from renku_data_services.base_api.auth import authenticate, only_admins, only_authenticated
 from renku_data_services.base_api.blueprint import CustomBlueprint
 from renku_data_services.base_api.misc import BlueprintFactoryResponse, validate_db_ids
 from renku_data_services.base_models.validation import validated_json
@@ -49,15 +49,25 @@ class ResourceUsageBP(CustomBlueprint):
         """Get resource pool limits."""
 
         @authenticate(self.authenticator)
-        @only_admins
+        @only_authenticated
         @validate_db_ids
         @validate(query=apispec.ResourcePoolsResourcePoolIdLimitsGetParametersQuery)
         async def _get(
             _: Request,
-            user: base_models.APIUser,
+            user: base_models.AuthenticatedAPIUser,
             resource_pool_id: int,
             query: apispec.ResourcePoolsResourcePoolIdLimitsGetParametersQuery,
         ) -> JSONResponse:
+            # Validate that the resource pool exists and the user has access to it
+            await self.rp_repo.get_resource_pool(api_user=user, resource_pool_id=resource_pool_id)
+
+            user_id_limits = query.user_id or user.id
+            if not user.is_admin and user_id_limits != user.id:
+                raise errors.UnauthorizedError(
+                    message="Users can only see their own resource limits.",
+                    detail="Leave the user_id query blank or use your own user ID in it.",
+                )
+
             result = await self.rr_svc.get_limits_with_usage(resource_pool_id, query.user_id)
             if result:
                 return validated_json(
@@ -85,7 +95,7 @@ class ResourceUsageBP(CustomBlueprint):
         """Get usage of a pool."""
 
         @authenticate(self.authenticator)
-        @only_admins
+        @only_authenticated
         @validate_db_ids
         @validate(query=apispec.ResourcePoolsResourcePoolIdUsageGetParametersQuery)
         async def _get(
@@ -97,7 +107,14 @@ class ResourceUsageBP(CustomBlueprint):
             # Validate that the resource pool exists and the user has access to it
             await self.rp_repo.get_resource_pool(api_user=user, resource_pool_id=resource_pool_id)
 
-            result = await self.rr_svc.get_usage(resource_pool_id, query.user_id, query.start_date, query.end_date)
+            user_id_usage = query.user_id or user.id
+            if not user.is_admin and user_id_usage != user.id:
+                raise errors.UnauthorizedError(
+                    message="Users can only see their own resource usage.",
+                    detail="Leave the user_id query blank or use your own user ID in it.",
+                )
+
+            result = await self.rr_svc.get_usage(resource_pool_id, user_id_usage, query.start_date, query.end_date)
             if result:
                 output = apispec.ResourcePoolUsage(
                     total_usage=result.total_usage.value.value,

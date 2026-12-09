@@ -15,6 +15,8 @@ paths:
         Get usage of the supplied pool. If `start_date` and `end_date`
         are not provided, the usage for the entire history is returned. A query
         parameter `user_id` can be specified to include a specific user's usage.
+        When the user_id query is omitted it specifies the usage for the user that sent the request.
+        Only admins can request the usage of another user.
       parameters:
         - in: path
           name: resource_pool_id
@@ -59,8 +61,9 @@ paths:
   /resource_pools/{resource_pool_id}/limits:
     get:
       summary: |
-        Get resource pool limits and the corresponding usage. The usage for the per-user
-        limit is only included if the query parameter `user_id` is specified.
+        Get resource pool limits and the corresponding usage. 
+        If the user_id in the query is omitted the usage for the user limit is for the user that sent the request.
+        Only admins can use the user_id query to ask about the usage of other users.
       parameters:
         - in: path
           name: resource_pool_id
