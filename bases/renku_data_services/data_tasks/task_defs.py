@@ -1,7 +1,6 @@
 """The task definitions in form of coroutines."""
 
 import asyncio
-from datetime import timedelta
 
 from authzed.api.v1 import (
     Consistency,
@@ -459,14 +458,6 @@ async def migrate_quota_priority_classes(dm: DependencyManager) -> None:
         await asyncio.sleep(dm.config.long_task_period_s)
 
 
-async def record_resource_requests(dm: DependencyManager) -> None:
-    """Periodically record all resource requests."""
-    interval_seconds = 600
-    while True:
-        await dm.resource_requests_recorder.record_resource_requests(timedelta(seconds=interval_seconds))
-        await asyncio.sleep(interval_seconds)
-
-
 def _extract_session_quota_metadata(session: K8sObject) -> tuple[str, str, int, int | None] | None:
     """Extract session name, user id, resource pool id and resource class id from an AmaltheaSession object."""
     manifest = session.manifest
@@ -611,7 +602,6 @@ def all_tasks(dm: DependencyManager) -> TaskDefininions:
             "activate_capacity_reservations": lambda: activate_capacity_reservations(dm),
             "monitor_capacity_reservations": lambda: monitor_capacity_reservations(dm),
             "cleanup_orphaned_capacity_reservations": lambda: cleanup_orphaned_capacity_reservations(dm),
-            "record_resource_requests": lambda: record_resource_requests(dm),
             "migrate_quota_priority_classes": lambda: migrate_quota_priority_classes(dm),
             "monitor_session_quota_and_send_alerts": lambda: monitor_session_quota_and_send_alerts(dm),
             "collect_persisted_logs": lambda: collect_persisted_logs(dm),

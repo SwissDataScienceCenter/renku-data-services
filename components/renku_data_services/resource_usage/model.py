@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import total_ordering
-from typing import Any, cast
+from typing import Any, cast, Self
 
 from dateutil.parser import parse as parse_datetime
 from kubernetes.utils.quantity import parse_quantity
@@ -517,32 +517,54 @@ class ResourceUsageQuery:
 
 
 @dataclass(frozen=True)
-class CreditUsage:
-    """An amount of credits over a period of time."""
+class Interval:
+    """A time period indicated by two dates, dates are assumed to be UTC."""
 
-    value: Credit
-    start: datetime
-    end: datetime
+    start: datetime | None
+    """None means from beginning of time."""
+    end: datetime | None
+    """None means until end of time."""
 
     def __post_init__(self) -> None:
-        if not self.end >= self.start:
-            raise errors.ValidationError(message="The start date of credit usage cannot be after the end date.")
+        match (self.start, self.end):
+            case (datetime(tzinfo=None), datetime(tzinfo=None)):
+                pass
+            case (datetime(tzinfo=None), datetime(tzinfo=x)) | (datetime(tzinfo=x), datetime(tzinfo=None)):
+                raise errors.ValidationError(message="Time zones in Interval should not be set, or both be set to UTC")
+            case (datetime(tzinfo=x), datetime(tzinfo=y)) if x != UTC or y != UTC:
+                raise errors.ValidationError(message="If time zones are set both should be UTC")
+        if self.__start() >= self.__end():
+            raise errors.ValidationError(message="The start cannot be equal to or greater to the end.")
+
+    def __start(self) -> datetime:
+        if self.start is None:
+            return datetime.min
+        return self.start.replace(tzinfo=None)
+
+    def __end(self) -> datetime:
+        if self.end is None:
+            return datetime.max
+        return self.end.replace(tzinfo=None)
+
+    def __eq__(self, other: Any) -> bool:
+        if not isinstance(other, Interval):
+            return False
+        return self.__start() == other.__start() and self.__end() == other.__end()
 
 
 @dataclass(frozen=True)
-class CreditBalance:
-    """The balance available to consume for a resource pool."""
+class CreditPeriod:
+    """An amount of credits over a period of time, can be used for usage or limits."""
 
     value: Credit
-    expiry: datetime | None
-    """The date at which the credit expires or resets, None if it never does (e.g. it is unlimited)."""
+    period: Interval
 
 
 @dataclass(frozen=True)
 class UserQuota:
     """The quota of a user in a resource pool."""
 
-    remaining: CreditBalance | None
+    remaining: CreditPeriod | None
     """What the user has left and when it resets, None if there is no limit."""
     weekly_usage: Credit
     """What the user has used in the current calendar week."""
@@ -564,8 +586,33 @@ class ResourcePoolLimits:
     """Limits for a resource pool."""
 
     pool_id: int
-    total_limit: CreditBalance
-    user_limit: CreditBalance
+    total_limit: CreditPeriod
+    user_limit: CreditPeriod
+
+
+@dataclass(frozen=True)
+class LimitWithUsage:
+    """Limits with corresponding usage."""
+
+    limit: Credit
+    usage: Credit
+    period: Interval
+
+    @classmethod
+    def from_credit_periods(cls, limit: CreditPeriod, usage: CreditPeriod) -> Self:
+        """Create from two credit periods, the periods have to match."""
+        if limit.period != usage.period:
+            errors.ValidationError(message="The periods for usage and limit do not match.")
+        return cls(limit=limit.value, usage=usage.value, period=limit.period)
+
+
+@dataclass(frozen=True)
+class ResourcePoolLimitsWithUsage:
+    """Limits for a resource pool and corresponding usage."""
+
+    pool_id: int
+    total: LimitWithUsage
+    user: LimitWithUsage
 
 
 @dataclass(frozen=True)
@@ -718,11 +765,8 @@ class ResourcesRequest:
 
 
 @dataclass(frozen=True)
-class ResourcePoolUsageLimits:
-    """Overview of a resource pool usage and limits in context of a user."""
+class ResourcePoolUsage:
+    """Overview of a resource pool usage."""
 
-    total_usage: Credit
-    user_usage: Credit | None
-    pool_limits: ResourcePoolLimits
-    start_date: datetime
-    end_date: datetime
+    total_usage: CreditPeriod
+    user_usage: CreditPeriod

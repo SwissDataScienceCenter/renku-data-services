@@ -12,7 +12,7 @@ paths:
   /resource_pools/{resource_pool_id}/usage:
     get:
       summary: |
-        Get usage and limits of the supplied pool. If `start_date` and `end_date`
+        Get usage of the supplied pool. If `start_date` and `end_date`
         are not provided, the usage for the entire history is returned. A query
         parameter `user_id` can be specified to include a specific user's usage.
       parameters:
@@ -40,11 +40,11 @@ paths:
             type: string
       responses:
         "200":
-          description: "Return the pool limits and usage."
+          description: "Return the pool usage."
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/ResourcePoolUsageLimits"
+                $ref: "#/components/schemas/ResourcePoolUsage"
         "404":
           description: "The resource pool doesn't exist."
           content:
@@ -71,7 +71,7 @@ paths:
           content:
             "application/json":
               schema:
-                $ref: "#/components/schemas/ResourcePoolLimits"
+                $ref: "#/components/schemas/ResourcePoolLimitsWithUsage"
         "404":
           description: "The pool does not exist."
           content:
@@ -135,103 +135,9 @@ paths:
       tags:
         - resource-usage
 
-  /resource_pools/{resource_pool_id}/classes/{class_id}/cost:
-    get:
-      summary: "Get resource class costs."
-      parameters:
-        - in: path
-          name: resource_pool_id
-          required: true
-          schema:
-            type: integer
-        - in: path
-          name: class_id
-          required: true
-          schema:
-            type: integer
-      responses:
-        "200":
-          description: "Return the resource class costs."
-          content:
-            "application/json":
-              schema:
-                $ref: "#/components/schemas/ResourceClassCost"
-        "404":
-          description: "The pool/class does not exist"
-          content:
-            "application/json":
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        default:
-          $ref: "#/components/responses/Error"
-      tags:
-        - resource-usage
-    put:
-      summary: "Update resource class costs."
-      parameters:
-        - in: path
-          name: resource_pool_id
-          required: true
-          schema:
-            type: integer
-        - in: path
-          name: class_id
-          required: true
-          schema:
-            type: integer
-      requestBody:
-        required: true
-        content:
-          "application/json":
-            schema:
-              $ref: "#/components/schemas/ResourceClassCostPut"
-      responses:
-        "200":
-          description: "The input cost that has been set."
-          content:
-            "application/json":
-              schema:
-                $ref: "#/components/schemas/ResourceClassCostPut"
-        "404":
-          description: "The class does not exist."
-          content:
-            "application/json":
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        default:
-          $ref: "#/components/responses/Error"
-      tags:
-        - resource-usage
-    delete:
-      summary: "Delete resource class costs."
-      parameters:
-        - in: path
-          name: resource_pool_id
-          required: true
-          schema:
-            type: integer
-        - in: path
-          name: class_id
-          required: true
-          schema:
-            type: integer
-      responses:
-        "204":
-          description: "No content on success."
-        "404":
-          description: "The pool/class does not exist."
-          content:
-            "application/json":
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        default:
-          $ref: "#/components/responses/Error"
-      tags:
-        - resource-usage
-
 components:
   schemas:
-    ResourcePoolUsageLimits:
+    ResourcePoolUsage:
       type: object
       additionalProperties: false
       properties:
@@ -243,21 +149,16 @@ components:
           type: number
           format: double
           description: "The compute usage of a specific user within the resource pool in the specified period, in credits."
-        pool_limits:
-          $ref: "#/components/schemas/ResourcePoolLimits"
         start_date:
           type: string
           format: date-time
-          description: "The start date of the usage period, in ISO 8601 format"
+          description: "The start date of the usage period, in ISO 8601 format, if unset or None means from beginning of time."
         end_date:
           type: string
           format: date-time
-          description: "The end date of the usage period, in ISO 8601 format"
+          description: "The end date of the usage period, in ISO 8601 format, if unset or None means now."
       required:
         - total_usage
-        - pool_limits
-        - start_date
-        - end_date
     ResourcePoolLimitPut:
       type: object
       additionalProperties: false
@@ -270,67 +171,89 @@ components:
             and a positive value indicates the number of available credits.
       required:
         - user_limit
-    ResourceClassCostPut:
-      type: object
-      additionalProperties: false
-      properties:
-        cost:
-          type: integer
-          description: |
-            The cost of a resource class is an integer that specifies
-            the effective cost of a session using this class running
-            for one hour.
-      required:
-        - cost
-    ResourceClassCost:
-      type: object
-      additionalProperties: false
-      properties:
-        resource_pool_id:
-          type: integer
-        resource_class_id:
-          type: integer
-        cost:
-          type: integer
-      required:
-        - resource_pool_id
-        - resource_class_id
-        - cost
-    ResourcePoolLimits:
+    ResourcePoolLimitsWithUsage:
       type: object
       additionalProperties: false
       properties:
         pool_id:
           type: integer
         total_limit:
-          type: number
-          format: double
-          description: |
-            The total limit in credits for all users.
-            A negative value means unlimited usage, zero means no allowance for this pool
-            and a positive value indicates the number of available credits.
-        total_limit_expiry:
-          type: string
-          format: date-time
-          description: |
-            The date when the total limit expires and potentially resets.
-            If undefined the limit does not reset or there is simply no limit.
+          allOf:
+            - $ref: "#/components/schemas/ResourceLimitWithUsage"
+            - description: |
+                The total limit in credits for all users.
+                A negative value means unlimited usage, zero means no allowance for this pool
+                and a positive value indicates the number of available credits.
         user_limit:
-          type: integer
-          description: |
-            Credit limit per week, per user.
-            A negative value means unlimited usage, zero means no allowance for this pool
-            and a positive value indicates the number of available credits.
-        user_limit_expiry:
-          type: string
-          format: date-time
-          description: |
-            The date when the user limit expires and potentially resets.
-            If undefined the limit does not reset or there is simply no limit.
+          allOf:
+            - $ref: "#/components/schemas/ResourceLimitWithUsage"
+            - description: |
+                Credit limit per week, per user.
+                A negative value means unlimited usage, zero means no allowance for this pool
+                and a positive value indicates the number of available credits.
       required:
         - pool_id
         - total_limit
         - user_limit
+    ResourceLimit:
+      type: object
+      additionalProperties: false
+      properties:
+        limit:
+          type: number
+          format: double
+          description: |
+            The limit in credits for compute usage.
+            A negative value means unlimited usage, zero means no allowance
+            and a positive value indicates the number of available credits.
+        start_date:
+          type: string
+          format: date-time
+          description: |
+            The start date for the usage and limit period.
+            If undefined it indicates the beginning of time.
+        end_date:
+          type: string
+          format: date-time
+          description: |
+            The date when the total limit expires and potentially resets.
+            If undefined the limit does not reset.
+      required:
+        - limit
+    ResourceLimitWithUsage:
+      allOf:
+        - $ref: "#/components/schemas/ResourceLimit"
+        - type: object
+          properties:
+            usage:
+              type: number
+              format: double
+              description: The credits used for the corresponding period and quota
+          required:
+            - usage
+    ResourceUsage:
+      type: object
+      additionalProperties: false
+      properties:
+        usage:
+          type: number
+          format: double
+          description: |
+            The compute usage in credits.
+        start_date:
+          type: string
+          format: date-time
+          description: |
+            The start date for the usage and limit period.
+            If undefined it indicates the beginning of time.
+        end_date:
+          type: string
+          format: date-time
+          description: |
+            The date for the period of usage.
+            If undefined it is up to the current moment.
+      required:
+        - usage
     ErrorResponse:
       type: object
       properties:

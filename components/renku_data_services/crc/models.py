@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
 from enum import StrEnum
 from math import ceil
 from typing import Any, Final, Optional, Protocol, Self

@@ -6,30 +6,26 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from renku_data_services.app_config import logging
+from renku_data_services.errors import errors
 from renku_data_services.k8s.client_interfaces import K8sClient
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
 from renku_data_services.k8s.models import GVK, K8sObject, K8sObjectFilter, K8sObjectMeta
-from renku_data_services.resource_usage import apispec
 from renku_data_services.resource_usage.db import ResourceRequestsRepo
 from renku_data_services.resource_usage.metering import ResourceUsageMetering
 from renku_data_services.resource_usage.model import (
     Credit,
-    CreditBalance,
-    CreditUsage,
-    ResourceClassCost,
+    CreditPeriod,
+    Interval,
+    LimitWithUsage,
     ResourceDataFacade,
     ResourcePoolLimits,
-    ResourcePoolUsageLimits,
+    ResourcePoolLimitsWithUsage,
+    ResourcePoolUsage,
     ResourcesRequest,
     UserQuota,
 )
 
 logger = logging.getLogger(__file__)
-
-
-def validate_resource_class_costs_put(class_id: int, body: apispec.ResourceClassCostPut) -> ResourceClassCost:
-    """Validate the resource class cost data."""
-    return ResourceClassCost(resource_class_id=class_id, cost=Credit.from_int(body.cost))
 
 
 class ResourceRequestsFetchProto(Protocol):
@@ -129,42 +125,6 @@ class ResourceRequestsFetch(ResourceRequestsFetchProto):
                     rreq.resource_pool_id = amsObj.resource_pool_id
 
 
-class ResourcesRequestRecorder(Protocol):
-    """Methods for recording resource requests."""
-
-    async def record_resource_requests(self, interval: timedelta) -> None:
-        """Fetches all resource requests in the given namespace and stores them."""
-        ...
-
-
-class NoopResourcesRequestRecorder(ResourcesRequestRecorder):
-    """No-op resource request recorder."""
-
-    async def record_resource_requests(self, interval: timedelta) -> None:
-        """Fetches all resource requests in the given namespace and stores them."""
-        return None
-
-
-class DefaultResourcesRequestRecorder(ResourcesRequestRecorder):
-    """Methods for recording resource requests."""
-
-    def __init__(self, repo: ResourceRequestsRepo, fetch: ResourceRequestsFetchProto) -> None:
-        self._repo = repo
-        self._fetch = fetch
-
-    async def record_resource_requests(self, interval: timedelta) -> None:
-        """Fetches all resource requests in the given namespace and stores them."""
-        result: list[ResourcesRequest] = []  # await self._fetch.get_resources_requests(interval)
-        async for item in self._fetch.get_resources_requests_iter(interval):
-            result.append(item)
-        size = len(result)
-        if size == 0:
-            logger.warning("No pod or pvc was found!")
-        else:
-            logger.info(f"Inserting {size} resource request records.")
-        await self._repo.insert_many(result)
-
-
 class ResourceUsageService:
     """Queries for resource usage and limits."""
 
@@ -187,56 +147,61 @@ class ResourceUsageService:
             # This means the resource pool does not exist
             return None
 
-        total_limit = CreditBalance(Credit.unlimited(), None)
+        total_limit = CreditPeriod(Credit.unlimited(), Interval(None, None))
         if self._metering_client is not None:
             pool_limit = await self._metering_client.get_limit(resource_pool_id)
             if pool_limit is not None:
-                total_limit = CreditBalance(pool_limit.value, pool_limit.end)
+                total_limit = pool_limit
 
         return ResourcePoolLimits(pool_id=resource_pool_id, total_limit=total_limit, user_limit=user_limit)
 
-    async def get_usage_with_limits(
+    async def get_usage(
         self,
         resource_pool_id: int,
         user_id: str | None,
         start_date: datetime | None = None,
         end_date: datetime | None = None,
-    ) -> ResourcePoolUsageLimits | None:
-        """Get resource pool usage and its limits for a given timeframe."""
+    ) -> ResourcePoolUsage | None:
+        """Get resource pool usage for a given timeframe."""
         if self._metering_client is None:
             return None
 
-        total_usage, user_usage, limits = await asyncio.gather(
+        total_usage, user_usage = await asyncio.gather(
             self._metering_client.get_usage(resource_pool_id, None, start_date, end_date),
-            self._get_user_usage(resource_pool_id, user_id, start_date, end_date),
-            self.get_limits(resource_pool_id),
-        )
-        if limits is None:
-            return None
-
-        assert user_usage is None or user_usage.start == total_usage.start
-        assert user_usage is None or user_usage.end == total_usage.end
-
-        return ResourcePoolUsageLimits(
-            total_usage=total_usage.value,
-            user_usage=user_usage.value if user_usage else None,
-            pool_limits=limits,
-            start_date=user_usage.start if user_usage else total_usage.start,
-            end_date=user_usage.end if user_usage else total_usage.end,
+            self._metering_client.get_usage(resource_pool_id, user_id, start_date, end_date),
         )
 
-    async def _get_user_usage(
+        return ResourcePoolUsage(total_usage=total_usage, user_usage=user_usage)
+
+    async def get_limits_with_usage(
         self,
         resource_pool_id: int,
         user_id: str | None,
-        start_date: datetime | None,
-        end_date: datetime | None,
-    ) -> CreditUsage | None:
-        if self._metering_client is None or user_id is None:
+    ) -> ResourcePoolLimitsWithUsage | None:
+        """Get the limits and corresponding usage."""
+        if self._metering_client is None:
             return None
-        return await self._metering_client.get_usage(resource_pool_id, user_id, start_date, end_date)
 
-    async def get_remaining_quota(self, resource_pool_id: int, user_id: str) -> CreditBalance | None:
+        limits = await self.get_limits(resource_pool_id)
+        if limits is None:
+            raise errors.MissingResourceError(message=f"The resource pool with ID {resource_pool_id} does not exist")
+
+        total_usage, user_usage = await asyncio.gather(
+            self._metering_client.get_usage(
+                resource_pool_id, None, limits.total_limit.period.start, limits.total_limit.period.end
+            ),
+            self._metering_client.get_usage(
+                resource_pool_id, user_id, limits.user_limit.period.start, limits.user_limit.period.end
+            ),
+        )
+
+        return ResourcePoolLimitsWithUsage(
+            pool_id=resource_pool_id,
+            user=LimitWithUsage.from_credit_periods(limits.user_limit, user_usage),
+            total=LimitWithUsage.from_credit_periods(limits.total_limit, total_usage),
+        )
+
+    async def get_remaining_quota(self, resource_pool_id: int, user_id: str) -> CreditPeriod | None:
         """Compute how many credits the user has left in the resource pool and when that amount resets.
 
         See get_user_quota.
@@ -258,11 +223,11 @@ class ResourceUsageService:
             self._metering_client.get_usage_of_week(resource_pool_id, user_id),
             self._repo.find_user_limits(resource_pool_id),
         )
-        candidates: list[CreditBalance] = []
+        candidates: list[CreditPeriod] = []
         if pool_balance is not None and not pool_balance.value.is_unlimited():
             candidates.append(pool_balance)
         if weekly_limit is not None and not weekly_limit.value.is_unlimited():
-            candidates.append(CreditBalance(weekly_limit.value - weekly_usage.value, weekly_limit.expiry))
+            candidates.append(CreditPeriod(weekly_limit.value - weekly_usage.value, weekly_limit.period))
         remaining = min(candidates, key=lambda balance: balance.value) if candidates else None
         return UserQuota(remaining=remaining, weekly_usage=weekly_usage.value)
 

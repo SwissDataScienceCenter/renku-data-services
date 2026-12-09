@@ -14,7 +14,12 @@ from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, TypeAdapt
 from renku_data_services.app_config import logging
 from renku_data_services.errors import errors
 from renku_data_services.resource_usage.config import OpenMeterConfig
-from renku_data_services.resource_usage.model import Credit, CreditBalance, CreditUsage, week_start
+from renku_data_services.resource_usage.model import (
+    Credit,
+    CreditPeriod,
+    Interval,
+    week_start,
+)
 
 logger = logging.getLogger(__file__)
 
@@ -28,7 +33,7 @@ class ResourceUsageMetering(Protocol):
         user_id: str | None,
         start_date: datetime | None = None,
         end_date: datetime | None = None,
-    ) -> CreditUsage:
+    ) -> CreditPeriod:
         """Get compute usage for a resource pool or a specific user from the metering service.
 
         If user_id is None, the total usage for the resource pool is returned.
@@ -40,7 +45,7 @@ class ResourceUsageMetering(Protocol):
 
     async def get_usage_of_week(
         self, resource_pool_id: int, user_id: str | None, current_time: datetime | None = None
-    ) -> CreditUsage:
+    ) -> CreditPeriod:
         """Get compute usage for a resource pool or a specific user.
 
         For the current calendar week starting on Monday from 00:00 UTC time.
@@ -48,14 +53,14 @@ class ResourceUsageMetering(Protocol):
         """
         ...
 
-    async def get_balance(self, resource_pool_id: int) -> CreditBalance | None:
+    async def get_balance(self, resource_pool_id: int) -> CreditPeriod | None:
         """Get the remaining credit balance for a resource pool.
 
         If None, then there is no metering or entitlement.
         """
         ...
 
-    async def get_limit(self, resource_pool_id: int) -> CreditUsage | None:
+    async def get_limit(self, resource_pool_id: int) -> CreditPeriod | None:
         """Get the total credit limit for a resource pool and the period it applies to.
 
         If None, then it means there is no limit.
@@ -432,7 +437,7 @@ class OpenMeterClient(ResourceUsageMetering):
             return None, None
         return entitlement, entitlement_value
 
-    async def get_balance(self, resource_pool_id: int) -> CreditBalance | None:
+    async def get_balance(self, resource_pool_id: int) -> CreditPeriod | None:
         """Get the remaining credit balance for a resource pool from OpenMeter.
 
         If there is no quota or there is not measurement then None is returned.
@@ -440,9 +445,12 @@ class OpenMeterClient(ResourceUsageMetering):
         entitlement, entitlement_value = await self._get_entitlement(resource_pool_id)
         if not entitlement or not entitlement_value:
             return None
-        return CreditBalance(Credit.from_float(entitlement_value.balance), entitlement.currentUsagePeriod.to)
+        return CreditPeriod(
+            Credit.from_float(entitlement_value.balance),
+            Interval(entitlement.currentUsagePeriod.from_, entitlement.currentUsagePeriod.to),
+        )
 
-    async def get_limit(self, resource_pool_id: int) -> CreditUsage | None:
+    async def get_limit(self, resource_pool_id: int) -> CreditPeriod | None:
         """Get the limit for the resource pool.
 
         If there is no limit, None is returned.
@@ -451,10 +459,9 @@ class OpenMeterClient(ResourceUsageMetering):
         if not entitlement or not entitlement_value:
             return None
         # Openmeter does not return the "total limit for the period", so we have to calculate it
-        return CreditUsage(
+        return CreditPeriod(
             Credit.from_float(entitlement_value.balance + entitlement_value.usage - entitlement_value.overage),
-            start=entitlement.currentUsagePeriod.from_,
-            end=entitlement.currentUsagePeriod.to,
+            Interval(entitlement.currentUsagePeriod.from_, entitlement.currentUsagePeriod.to),
         )
 
     async def get_usage(
@@ -463,7 +470,7 @@ class OpenMeterClient(ResourceUsageMetering):
         user_id: str | None,
         start_date: datetime | None = None,
         end_date: datetime | None = None,
-    ) -> CreditUsage:
+    ) -> CreditPeriod:
         """Get compute usage for a resource pool or a specific user from OpenMeter.
 
         If user_id is None, the total usage for the resource pool is returned.
@@ -484,20 +491,12 @@ class OpenMeterClient(ResourceUsageMetering):
         body.advancedMeterGroupByFilters = filters or None
         res = await self.query_meter(self._meter_key, body.model_dump(mode="json", by_alias=True, exclude_none=True))
         if not res.data:
-            return CreditUsage(
-                Credit.zero(),
-                start=start_date or datetime.min.replace(tzinfo=UTC),
-                end=end_date or datetime.now(tz=UTC),
-            )
-        return CreditUsage(
-            Credit.from_float(res.data[0].value),
-            start=res.from_ or datetime.min.replace(tzinfo=UTC),
-            end=res.to or datetime.now(tz=UTC),
-        )
+            return CreditPeriod(Credit.zero(), Interval(start_date, end_date))
+        return CreditPeriod(Credit.from_float(res.data[0].value), Interval(res.from_, res.to))
 
     async def get_usage_of_week(
         self, resource_pool_id: int, user_id: str | None, current_time: datetime | None = None
-    ) -> CreditUsage:
+    ) -> CreditPeriod:
         """Get compute usage for a resource pool or a specific user from OpenMeter.
 
         For the current calendar week - from 00:00 UTC time.
