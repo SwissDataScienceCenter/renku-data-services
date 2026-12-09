@@ -2,6 +2,7 @@
 
 from typing import Any
 
+import pytest
 from box import Box
 
 from renku_data_services.crc import models
@@ -155,3 +156,36 @@ async def test_ensure_default_priority_class() -> None:
     assert pc.preemptionPolicy == "PreemptLowerPriority"
     assert pc.globalDefault is False
     assert pc_client.deleted == []
+
+
+def test_priority_class_name_without_default_priority_class() -> None:
+    repo, _, _ = _repo()
+    repo.default_priority_class_enabled = False
+    assert repo.priority_class_name(_resource_class(None, False)) is None
+    assert repo.priority_class_name(_resource_class(None, True)) is None
+    assert repo.priority_class_name(_resource_class("q1", False)) == "q1"
+    assert repo.priority_class_name(_resource_class("q1", True)) == "q1-preemptible"
+
+
+async def test_ensure_default_priority_class_when_disabled() -> None:
+    repo, _, pc_client = _repo()
+    repo.default_priority_class_enabled = False
+
+    await repo.ensure_default_priority_class(DEFAULT_K8S_CLUSTER)
+
+    assert pc_client.classes == {}
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [(None, True), ("true", True), ("True", True), ("false", False), ("False", False)],
+)
+def test_default_priority_class_enabled_from_env(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, expected: bool
+) -> None:
+    if value is None:
+        monkeypatch.delenv("NB_SESSIONS__DEFAULT_PRIORITY_CLASS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("NB_SESSIONS__DEFAULT_PRIORITY_CLASS_ENABLED", value)
+    repo, _, _ = _repo()
+    assert repo.default_priority_class_enabled is expected

@@ -1563,7 +1563,7 @@ async def patch_session(
         # Affinities
         patch.spec.affinity = node_affinity_patch_from_resource_class(rc, nb_config.sessions.affinity_model)
         # Priority class
-        patch.spec.priorityClassName = rp_repo.quotas_repo.priority_class_name(rc)
+        patch.spec.priorityClassName = rp_repo.quotas_repo.priority_class_name(rc) or RESET
         # Service account name
         if rp.cluster is not None:
             patch.spec.service_account_name = (
