@@ -49,7 +49,9 @@ async def test_remove_project_removes_data_connector(app_manager_instance: Depen
         ),
     )
 
-    deleted_proj = await proj_repo.delete_project(user, proj1.id)
+    deleted_proj = await proj_repo.delete_project(
+        user, proj1.id, k8s_client=app_manager_instance.config.nb_config.k8s_v2_client
+    )
     assert deleted_proj
     assert deleted_proj.id == proj1.id
     assert deleted_proj.data_connectors == [dc_in_proj.id]

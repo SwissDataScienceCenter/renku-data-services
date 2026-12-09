@@ -12,6 +12,8 @@ from renku_data_services.crc.db import (
     ClusterRepository,
     QuotaRepository,
     ResourcePoolQueryRepository,
+    StorageFlavorRepository,
+    StorageQuotaRepository,
 )
 from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.data_tasks.config import Config
@@ -42,6 +44,8 @@ from renku_data_services.resource_usage.db import ResourceRequestsRepo
 from renku_data_services.search.db import SearchUpdatesRepo
 from renku_data_services.session.db import SessionRepository
 from renku_data_services.session.tasks import SessionTasks
+from renku_data_services.storage.db import ProjectStorageV2Repository
+from renku_data_services.storage.storage_sync import ProjectStorageK8sClient, ProjectStorageSyncHanlder
 from renku_data_services.users.db import UserRepo, UsersSync
 from renku_data_services.users.dummy_kc_api import DummyKeycloakAPI
 from renku_data_services.users.kc_api import IKeycloakAPI, KeycloakAPI
@@ -72,6 +76,7 @@ class DependencyManager:
     persisted_logs_collector: PersistedLogsCollector
     quota_repo: QuotaRepository
     resource_pool_query_repo: ResourcePoolQueryRepository
+    project_storage_sync_hanlder: ProjectStorageSyncHanlder
 
     @classmethod
     def from_env(cls, cfg: Config | None = None) -> "DependencyManager":
@@ -87,12 +92,7 @@ class DependencyManager:
             group_authz=authz,
             search_updates_repo=search_updates_repo,
         )
-        project_repo = ProjectRepository(
-            session_maker=cfg.db.async_session_maker,
-            group_repo=group_repo,
-            search_updates_repo=search_updates_repo,
-            authz=authz,
-        )
+
         user_repo = UserRepo(
             session_maker=cfg.db.async_session_maker,
             group_repo=group_repo,
@@ -183,6 +183,30 @@ class DependencyManager:
             session_maker=cfg.db.async_session_maker,
         )
 
+        storage_flavor_repo = StorageFlavorRepository()
+        storage_quota_repo = StorageQuotaRepository(
+            storage_flavor_repo=storage_flavor_repo,
+            authz=authz,
+        )
+        project_storage_v2_repo = ProjectStorageV2Repository(
+            session_maker=cfg.db.async_session_maker,
+            storage_quota_repo=storage_quota_repo,
+            authz=authz,
+        )
+        project_storage_sync_hanlder = ProjectStorageSyncHanlder(
+            k8s_client=ProjectStorageK8sClient(client=k8s_client),
+            project_storage_v2_repo=project_storage_v2_repo,
+            session_maker=cfg.db.async_session_maker,
+        )
+
+        project_repo = ProjectRepository(
+            session_maker=cfg.db.async_session_maker,
+            group_repo=group_repo,
+            search_updates_repo=search_updates_repo,
+            project_storage_v2_repo=project_storage_v2_repo,
+            authz=authz,
+        )
+
         return cls(
             config=cfg,
             search_updates_repo=search_updates_repo,
@@ -202,4 +226,5 @@ class DependencyManager:
             persisted_logs_collector=persisted_logs_collector,
             quota_repo=quota_repo,
             resource_pool_query_repo=resource_pool_query_repo,
+            project_storage_sync_hanlder=project_storage_sync_hanlder,
         )
