@@ -241,29 +241,6 @@ components:
               description: |
                 The credits used for the corresponding period and quota.
                 Not set if the usage is not known, e.g. for the per-user limit when no user is specified.
-    ResourceUsage:
-      type: object
-      additionalProperties: false
-      properties:
-        usage:
-          type: number
-          format: double
-          description: |
-            The compute usage in credits.
-        start_date:
-          type: string
-          format: date-time
-          description: |
-            The start date for the usage and limit period.
-            If undefined it indicates the beginning of time.
-        end_date:
-          type: string
-          format: date-time
-          description: |
-            The date for the period of usage.
-            If undefined it is up to the current moment.
-      required:
-        - usage
     ErrorResponse:
       type: object
       properties:
@@ -290,12 +267,6 @@ components:
             - "message"
       required:
         - "error"
-    Ulid:
-      description: ULID identifier
-      type: string
-      minLength: 26
-      maxLength: 26
-      pattern: "^[0-7][0-9A-HJKMNP-TV-Z]{25}$" # This is case-insensitive
   responses:
     Error:
       description: The schema for all 4xx and 5xx responses

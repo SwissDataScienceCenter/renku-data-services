@@ -2381,22 +2381,6 @@ components:
       minimum: 0
       # Max value for int64 in postgres
       maximum: 9223372036854775807
-    UsagePercent:
-      type: number
-      format: double
-      description: The fraction of the usage limit that has been consumed
-      example: 3.141
-      minimum: 0
-    UsageResetsAt:
-      type: string
-      format: date-time
-      description: |
-        When the remaining resource hours are next replenished, i.e. when the limit that currently
-        constrains the user (the weekly per-user limit or the resource pool balance) resets.
-        Not set if that limit never resets.
-      example: "2026-11-23T00:00:00Z"
-      minimum: 0
-      default: null
     Storage:
       type: integer
       description: Number of gigabytes of storage
