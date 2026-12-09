@@ -297,12 +297,13 @@ class NotebooksNewBP(CustomBlueprint):
 
     def authorize(self) -> BlueprintFactoryResponse:
         """Authorize a session name."""
-        # TODO: authorize ssh_proxy_role
 
-        #        @authenticate(self.authenticator)
-        #        @only_admins
+        @authenticate(self.authenticator)
         @validate(json=apispec.SessionAuthorizeRequest)
-        async def _authorize(_: Request, body: apispec.SessionAuthorizeRequest, session_id: str) -> JSONResponse:
+        async def _authorize(_: Request, user: base_models.APIUser, body: apispec.SessionAuthorizeRequest, session_id: str) -> JSONResponse:
+            if SSH_PROXY_ROLE not in user.roles:
+                raise errors.ForbiddenError()
+
             session_data = await self.ssh_authorize.authorize_session_or_remote_cluster_access(
                 body.public_key, session_id
             )
