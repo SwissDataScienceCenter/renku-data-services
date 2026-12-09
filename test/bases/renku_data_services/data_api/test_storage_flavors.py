@@ -101,7 +101,7 @@ async def test_get_storage_flavor(
     assert res.status_code == 200, res.text
     assert res.json is not None
     result = res.json
-    assert isinstance(result.get("id"), str) and result.get("id") != ""
+    assert result.get("id") == sf_id
     assert result.get("k8s_storage_class_name") == "some-storage-class"
     assert result.get("display_name") == "A storage flavor"
     assert result.get("min_size") == 8
