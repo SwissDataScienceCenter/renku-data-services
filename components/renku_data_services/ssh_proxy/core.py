@@ -36,11 +36,11 @@ class SSHSessionAuthorize:
             logger.debug(f"No cluster or user found for pubkey: {fp}")
             raise errors.MissingResourceError()
 
-        id_, kind = user_or_cluster
+        kind, id_ = user_or_cluster
         if kind == "cluster":
             return await self._check_session_exists(session_id)
         else:
-            return await self._check_user_access(id_, session_id)
+            return await self._check_user_access(str(id_), session_id)
 
     async def authorize_remote_cluster_access(self, public_key: str, session_id: str) -> SshSessionData:
         """Authorize a session name coming from a remote cluster."""
