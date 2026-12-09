@@ -1,7 +1,7 @@
 """feat: self-service storage
 
 Revision ID: 9fbed1a9c79f
-Revises: e4265957153e
+Revises: 85fb52bc2c3e
 Create Date: 2026-11-06 10:45:57.325705
 
 """
@@ -13,7 +13,7 @@ from renku_data_services.utils.sqlalchemy import ByteSizeType, PurePosixPathType
 
 # revision identifiers, used by Alembic.
 revision = "9fbed1a9c79f"
-down_revision = "e4265957153e"
+down_revision = "85fb52bc2c3e"
 branch_labels = None
 depends_on = None
 
