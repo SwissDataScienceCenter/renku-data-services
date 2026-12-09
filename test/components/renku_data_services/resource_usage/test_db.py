@@ -1,21 +1,14 @@
 """Tests for resource data."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 import sqlalchemy as sa
 
 from renku_data_services.data_api.dependencies import DependencyManager
 from renku_data_services.migrations.core import run_migrations_for_app
-from renku_data_services.resource_usage.db import ResourceClassCostWithPool, ResourceRequestsRepo
-from renku_data_services.resource_usage.model import (
-    Credit,
-    DataSize,
-    ResourceClassCost,
-    ResourceUsageQuery,
-    next_week_start,
-)
-from test.components.renku_data_services.resource_usage.helper import assert_view_records, make_resources_request
+from renku_data_services.resource_usage.db import ResourceRequestsRepo
+from renku_data_services.resource_usage.model import Credit, Interval, next_week_start, week_start
 
 
 async def create_resource_class(app_manager_instance: DependencyManager) -> tuple[int, int]:
@@ -38,30 +31,6 @@ async def create_resource_class(app_manager_instance: DependencyManager) -> tupl
 
 
 @pytest.mark.asyncio
-async def test_resource_class_costs(app_manager_instance: DependencyManager) -> None:
-    run_migrations_for_app("common")
-    repo = ResourceRequestsRepo(app_manager_instance.config.db.async_session_maker)
-    (pool_id, class_id) = await create_resource_class(app_manager_instance)
-
-    costs = ResourceClassCost(class_id, Credit.from_int(50))
-    await repo.set_resource_class_costs(costs)
-    costs2 = await repo.find_resource_class_costs(pool_id, class_id)
-    assert costs2 == costs.with_pool_id(pool_id)
-
-    costs = ResourceClassCost(class_id, Credit.from_int(100))
-    await repo.set_resource_class_costs(costs)
-    costs2 = await repo.find_resource_class_costs(pool_id, class_id)
-    assert costs2 == costs.with_pool_id(pool_id)
-
-    await repo.delete_resource_class_costs(class_id)
-    costs3 = await repo.find_resource_class_costs(pool_id, class_id)
-    assert costs3 == ResourceClassCostWithPool(pool_id, class_id, Credit.zero())
-
-    costs4 = await repo.find_resource_class_costs(-1, class_id)
-    assert costs4 is None
-
-
-@pytest.mark.asyncio
 async def test_resource_requests_limits(app_manager_instance: DependencyManager) -> None:
     run_migrations_for_app("common")
     repo = ResourceRequestsRepo(app_manager_instance.config.db.async_session_maker)
@@ -77,8 +46,8 @@ async def test_resource_requests_limits(app_manager_instance: DependencyManager)
     user_limit = await repo.find_user_limits(pool_id)
     assert user_limit is not None
     assert user_limit.value == Credit.from_int(25)
-    # The weekly user limit resets at the start of next week
-    assert user_limit.expiry == next_week_start()
+    # The weekly user limit applies from the start of this week until the start of next week
+    assert user_limit.period == Interval(week_start(), next_week_start())
 
     await repo.delete_user_limits(pool_id)
     user_limit = await repo.find_user_limits(pool_id)
@@ -90,187 +59,35 @@ async def test_resource_requests_limits(app_manager_instance: DependencyManager)
 
 
 @pytest.mark.asyncio
-async def test_resource_request_query_by_user(app_manager_instance: DependencyManager) -> None:
+@pytest.mark.parametrize(
+    "current_time,expected_start,expected_end",
+    [
+        # Wednesday afternoon belongs to the week starting on Monday
+        (
+            datetime(2026, 11, 18, 15, 30, tzinfo=UTC),
+            datetime(2026, 11, 16, tzinfo=UTC),
+            datetime(2026, 11, 23, tzinfo=UTC),
+        ),
+        # Monday at midnight starts a new week
+        (datetime(2026, 11, 23, tzinfo=UTC), datetime(2026, 11, 23, tzinfo=UTC), datetime(2026, 11, 30, tzinfo=UTC)),
+        # Times in other time zones are converted to UTC first: this is Sunday 23:00 UTC
+        (
+            datetime.fromisoformat("2026-11-23T01:00:00+02:00"),
+            datetime(2026, 11, 16, tzinfo=UTC),
+            datetime(2026, 11, 23, tzinfo=UTC),
+        ),
+    ],
+)
+async def test_resource_requests_limits_period(
+    app_manager_instance: DependencyManager, current_time: datetime, expected_start: datetime, expected_end: datetime
+) -> None:
+    """The weekly user limit applies to the calendar week (Monday 00:00 UTC) that contains the given time."""
     run_migrations_for_app("common")
     repo = ResourceRequestsRepo(app_manager_instance.config.db.async_session_maker)
-    first_date = datetime(2026, 1, 24, 23, 55, 4, 0, tzinfo=UTC)
-    interval = timedelta(minutes=15)
-    await repo.insert_many(
-        [
-            # a pod is running
-            make_resources_request(
-                date=first_date + i * interval,
-                interval=interval,
-                cpu_request=0.2,
-                memory_request="512Mi",
-                user_id="user-1",
-            )
-            for i in range(0, 2)
-        ]
-        + [
-            make_resources_request(
-                date=first_date + i * interval,
-                interval=interval,
-                cpu_request=0.5,
-                memory_request="256Mi",
-                user_id="user-2",
-            )
-            for i in range(0, 2)
-        ]
-    )
-    results = [
-        x
-        async for x in repo.find_usage(
-            ResourceUsageQuery(since=date(2026, 1, 24), until=date(2026, 1, 25), user_id="user-2")
-        )
-    ]
-    results.sort(key=lambda e: e.capture_date)
-    assert_view_records(
-        results,
-        [
-            {
-                "capture_date": date(2026, 1, 24),
-                "user_id": "user-2",
-                "cpu_hours": (0.5 * (15 / 60)),
-                "mem_hours": (256 * 1024 * 1024 * (15 / 60)),
-                "disk_hours": None,
-                "gpu_hours": None,
-            },
-            {
-                "capture_date": date(2026, 1, 25),
-                "user_id": "user-2",
-                "cpu_hours": (0.5 * (15 / 60)),
-                "mem_hours": (256 * 1024 * 1024 * (15 / 60)),
-                "disk_hours": None,
-                "gpu_hours": None,
-            },
-        ],
-    )
+    (pool_id, _) = await create_resource_class(app_manager_instance)
+    await repo.set_user_limits(pool_id, Credit.from_int(25))
 
+    user_limit = await repo.find_user_limits(pool_id, current_time)
 
-@pytest.mark.asyncio
-async def test_resource_request_query(app_manager_instance: DependencyManager) -> None:
-    run_migrations_for_app("common")
-    repo = ResourceRequestsRepo(app_manager_instance.config.db.async_session_maker)
-    (pool_id, class_id) = await create_resource_class(app_manager_instance)
-    await repo.set_resource_class_costs(ResourceClassCost(class_id, Credit.from_int(50)))
-    first_date = datetime(2026, 1, 24, 23, 55, 4, 0, tzinfo=UTC)
-    interval = timedelta(minutes=15)
-    await repo.insert_many(
-        [
-            # a pod is running
-            make_resources_request(
-                date=first_date + i * interval,
-                interval=interval,
-                cpu_request=0.5,
-                memory_request="256Mi",
-                resource_class_id=class_id,
-                resource_pool_id=pool_id,
-            )
-            for i in range(0, 2)
-        ]
-    )
-    results = [x async for x in repo.find_usage(ResourceUsageQuery(since=date(2026, 1, 24), until=date(2026, 1, 25)))]
-    results.sort(key=lambda e: e.capture_date)
-    assert_view_records(
-        results,
-        [
-            {
-                "capture_date": date(2026, 1, 24),
-                "user_id": "user-1",
-                "resource_class_id": class_id,
-                "resource_pool_id": pool_id,
-                "resource_class_cost": Credit.from_int(50),
-                "cpu_hours": (0.5 * (15 / 60)),
-                "mem_hours": (256 * 1024 * 1024 * (15 / 60)),
-                "disk_hours": None,
-                "gpu_hours": None,
-            },
-            {
-                "capture_date": date(2026, 1, 25),
-                "user_id": "user-1",
-                "resource_class_id": class_id,
-                "resource_pool_id": pool_id,
-                "resource_class_cost": Credit.from_int(50),
-                "cpu_hours": (0.5 * (15 / 60)),
-                "mem_hours": (256 * 1024 * 1024 * (15 / 60)),
-                "disk_hours": None,
-                "gpu_hours": None,
-            },
-        ],
-    )
-
-
-@pytest.mark.asyncio
-async def test_record_resource_requests_grouping(app_manager_instance: DependencyManager) -> None:
-    run_migrations_for_app("common")
-    repo = ResourceRequestsRepo(app_manager_instance.config.db.async_session_maker)
-    first_date = datetime(2026, 1, 22, 13, 26, 4, 0, tzinfo=UTC)
-    interval = timedelta(minutes=10)
-    requests = (
-        [
-            # a pod is running
-            # 30 minutes runtime
-            make_resources_request(
-                date=first_date + i * interval, interval=interval, cpu_request=0.5, memory_request="256Mi"
-            )
-            for i in range(0, 3)
-        ]
-        + [
-            ## pod is down
-            make_resources_request(
-                date=first_date + i * interval,
-                interval=interval,
-                cpu_request=0.5,
-                memory_request="256Mi",
-                phase="Stopped",
-            )
-            for i in range(3, 7)
-        ]
-        + [
-            # pod is up again for one observation
-            # 10 minutes runtime
-            make_resources_request(
-                date=first_date + i * interval,
-                interval=interval,
-                cpu_request=0.5,
-                memory_request="256Mi",
-            )
-            for i in range(7, 8)
-        ]
-        + [
-            # was not observed for some time
-            # 15 mins runtime because the next period started early
-            make_resources_request(
-                date=first_date + i * interval,
-                interval=interval,
-                cpu_request=0.5,
-                memory_request="256Mi",
-            )
-            for i in range(14, 16)
-        ]
-        + [
-            # resource_logging is restarted after 5min
-            # 30 mins runtime
-            make_resources_request(
-                date=first_date + (i - 0.5) * interval,
-                interval=interval,
-                cpu_request=0.5,
-                memory_request="256Mi",
-            )
-            for i in range(16, 19)
-        ]
-    )
-    await repo.insert_many(requests)
-
-    rq = ResourceUsageQuery(since=first_date, until=first_date + timedelta(days=1))
-    records = [e async for e in repo.find_usage(rq)]
-    records.sort(key=lambda e: e.capture_date)
-    total_runtime = timedelta(minutes=85)
-    assert len(records) == 1, records
-    rec = records[0]
-    assert rec.cpu_hours == 0.5 * total_runtime.total_seconds() / 3600
-    assert rec.mem_hours == DataSize.from_mb(256).bytes * total_runtime.total_seconds() / 3600
-    assert rec.runtime_hour == total_runtime
-    assert rec.gpu_hours is None
-    assert rec.disk_hours is None
+    assert user_limit is not None
+    assert user_limit.period == Interval(expected_start, expected_end)

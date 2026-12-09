@@ -21,8 +21,8 @@ from renku_data_services.resource_usage.metering import (
 )
 from renku_data_services.resource_usage.model import (
     Credit,
-    CreditBalance,
-    CreditUsage,
+    CreditPeriod,
+    Interval,
     next_week_start,
     week_start,
 )
@@ -39,6 +39,8 @@ NON_EXISTING_FEATURE_KEY = "non_existing_feature"
 
 PERIOD_FROM = datetime.fromisoformat("2026-10-01T00:00:00Z")
 PERIOD_TO = datetime.fromisoformat("2026-11-01T00:00:00Z")
+PERIOD = Interval(PERIOD_FROM, PERIOD_TO)
+"""The current usage period of the entitlement."""
 
 # Usage per (subject, user_id) for the `compute_units` meter
 METER_USAGE: dict[tuple[str, str], float] = {
@@ -207,7 +209,7 @@ def client(fake_openmeter: FakeOpenMeter) -> OpenMeterClient:
 async def test_query_compute_usage_nonexisting_user(client: OpenMeterClient) -> None:
     """Test querying compute usage for a non-existing user."""
     result = await client.get_usage(resource_pool_id=1, user_id=NON_EXISTING_USER_ID, start_date=None, end_date=None)
-    assert isinstance(result, CreditUsage)
+    assert isinstance(result, CreditPeriod)
     assert result.value == Credit.zero()
 
 
@@ -247,8 +249,8 @@ async def test_query_compute_usage_with_dates(client: OpenMeterClient, fake_open
 @pytest.mark.parametrize(
     "current_time,expected_start",
     [
-        # Monday at midnight is the start of its own week
-        (datetime(2026, 11, 16, 0, 0, tzinfo=UTC), datetime(2026, 11, 16, tzinfo=UTC)),
+        # Just after Monday at midnight is the start of its own week
+        (datetime(2026, 11, 16, 0, 0, 1, tzinfo=UTC), datetime(2026, 11, 16, tzinfo=UTC)),
         # Wednesday afternoon: the window starts on Monday at midnight, not at the current time of day
         (datetime(2026, 11, 18, 15, 30, tzinfo=UTC), datetime(2026, 11, 16, tzinfo=UTC)),
         # Sunday just before midnight still belongs to the same week
@@ -266,6 +268,16 @@ async def test_get_usage_of_week(
     body = fake_openmeter.meter_query_bodies()[-1]
     assert datetime.fromisoformat(body["from"]) == expected_start
     assert datetime.fromisoformat(body["to"]) == current_time
+
+
+async def test_get_usage_of_week_at_week_start(client: OpenMeterClient, fake_openmeter: FakeOpenMeter) -> None:
+    """Exactly at Monday 00:00 UTC nothing can have been used yet, so OpenMeter is not queried with an empty period."""
+    monday = datetime(2026, 11, 16, tzinfo=UTC)
+    queries_before = len(fake_openmeter.meter_query_bodies())
+    result = await client.get_usage_of_week(resource_pool_id=1, user_id=EXISTING_USER_ID, current_time=monday)
+    assert result.value == Credit.zero()
+    assert result.period == Interval(monday, datetime(2026, 11, 23, tzinfo=UTC))
+    assert len(fake_openmeter.meter_query_bodies()) == queries_before
 
 
 async def test_query_compute_usage_error(client: OpenMeterClient, fake_openmeter: FakeOpenMeter) -> None:
@@ -306,15 +318,15 @@ async def test_query_customer_entitlement_value_error(client: OpenMeterClient, f
 
 
 async def test_get_balance(client: OpenMeterClient) -> None:
-    """The balance of a pool is the entitlement balance and it expires at the end of the usage period."""
+    """The balance of a pool is the entitlement balance for the current usage period."""
     result = await client.get_balance(resource_pool_id=1)
-    assert result == CreditBalance(Credit.from_int(80), PERIOD_TO)
+    assert result == CreditPeriod(Credit.from_int(80), PERIOD)
 
 
 async def test_get_limit(client: OpenMeterClient) -> None:
     """The limit of a pool for the current period is balance + usage - overage."""
     result = await client.get_limit(resource_pool_id=1)
-    assert result == CreditUsage(Credit.from_int(100), start=PERIOD_FROM, end=PERIOD_TO)
+    assert result == CreditPeriod(Credit.from_int(100), PERIOD)
 
 
 @pytest.mark.parametrize(
@@ -337,7 +349,7 @@ async def test_get_limit_with_overage(
     result = await client.get_limit(resource_pool_id=1)
     assert result is not None
     assert result.value == Credit.from_int(100)
-    assert await client.get_balance(resource_pool_id=1) == CreditBalance(Credit.zero(), PERIOD_TO)
+    assert await client.get_balance(resource_pool_id=1) == CreditPeriod(Credit.zero(), PERIOD)
 
 
 async def test_get_balance_and_limit_no_entitlement(client: OpenMeterClient) -> None:
@@ -472,20 +484,83 @@ async def service(app_manager_instance: DependencyManager, client: OpenMeterClie
     return ResourceUsageService(repo=repo, metering_client=client)
 
 
-async def test_service_get_usage_with_limits(service: ResourceUsageService) -> None:
-    """Test getting the usage and limits of a resource pool for a timeframe."""
-    result = await service.get_usage_with_limits(
+async def test_service_get_usage(service: ResourceUsageService) -> None:
+    """Test getting the usage of a resource pool and a user for a timeframe."""
+    result = await service.get_usage(
         resource_pool_id=1, user_id=EXISTING_USER_ID, start_date=PERIOD_FROM, end_date=PERIOD_TO
     )
     assert result is not None
     assert result.total_usage.value == 20
     assert result.user_usage is not None
     assert result.user_usage.value == 12.5
-    assert result.pool_limits.total_limit == CreditBalance(Credit.from_int(100), PERIOD_TO)
-    assert result.pool_limits.user_limit.value.is_unlimited() is True
-    assert result.pool_limits.user_limit.expiry == next_week_start()
-    assert result.start_date == PERIOD_FROM
-    assert result.end_date == PERIOD_TO
+
+
+async def test_service_get_usage_without_user(service: ResourceUsageService, fake_openmeter: FakeOpenMeter) -> None:
+    """Without a user only the pool usage is queried and the user usage is not set."""
+    queries_before = len(fake_openmeter.meter_query_bodies())
+    result = await service.get_usage(resource_pool_id=1, user_id=None, start_date=PERIOD_FROM, end_date=PERIOD_TO)
+    assert result is not None
+    assert result.total_usage.value == 20
+    assert result.user_usage is None
+    assert len(fake_openmeter.meter_query_bodies()) == queries_before + 1
+
+
+@pytest.mark.parametrize(
+    "start_date,end_date",
+    [
+        (PERIOD_TO, PERIOD_FROM),
+        (PERIOD_FROM, PERIOD_FROM),
+        # The same instant in different time zones
+        (datetime.fromisoformat("2026-10-01T02:00:00+02:00"), PERIOD_FROM),
+    ],
+)
+async def test_service_get_usage_start_must_be_before_end(
+    service: ResourceUsageService, start_date: datetime, end_date: datetime
+) -> None:
+    """The start of the timeframe has to be before its end."""
+    with pytest.raises(errors.ValidationError):
+        await service.get_usage(resource_pool_id=1, user_id=None, start_date=start_date, end_date=end_date)
+
+
+async def test_service_get_usage_converts_dates_to_utc(
+    service: ResourceUsageService, fake_openmeter: FakeOpenMeter
+) -> None:
+    """Dates in other time zones are converted to UTC before OpenMeter is queried."""
+    start = datetime.fromisoformat("2026-10-01T02:00:00+02:00")
+    end = datetime.fromisoformat("2026-11-01T01:00:00+01:00")
+    result = await service.get_usage(resource_pool_id=1, user_id=None, start_date=start, end_date=end)
+    assert result is not None
+    body = fake_openmeter.meter_query_bodies()[-1]
+    assert datetime.fromisoformat(body["from"]) == PERIOD_FROM
+    assert datetime.fromisoformat(body["from"]).utcoffset() == timedelta(0)
+    assert datetime.fromisoformat(body["to"]) == PERIOD_TO
+    assert datetime.fromisoformat(body["to"]).utcoffset() == timedelta(0)
+
+
+@pytest.mark.parametrize(
+    "user_id,expected_user_usage",
+    [(EXISTING_USER_ID, Credit.from_float(12.5)), (None, None)],
+    ids=["with-user", "without-user"],
+)
+async def test_service_get_limits_with_usage(
+    service: ResourceUsageService, user_id: str | None, expected_user_usage: Credit | None
+) -> None:
+    """The limits are reported with the usage over the period of each limit."""
+    result = await service.get_limits_with_usage(resource_pool_id=1, user_id=user_id)
+    assert result is not None
+    assert result.pool_id == 1
+    assert result.total.limit == Credit.from_int(100)
+    assert result.total.usage == Credit.from_int(20)
+    assert result.total.period == PERIOD
+    assert result.user.limit.is_unlimited() is True
+    assert result.user.usage == expected_user_usage
+    assert result.user.period == Interval(week_start(), next_week_start())
+
+
+async def test_service_get_limits_with_usage_missing_pool(service: ResourceUsageService) -> None:
+    """A resource pool that does not exist is reported as missing."""
+    with pytest.raises(errors.MissingResourceError):
+        await service.get_limits_with_usage(resource_pool_id=999, user_id=EXISTING_USER_ID)
 
 
 async def test_service_get_user_quota(service: ResourceUsageService) -> None:
@@ -494,16 +569,14 @@ async def test_service_get_user_quota(service: ResourceUsageService) -> None:
     result = await service.get_user_quota(resource_pool_id=1, user_id=EXISTING_USER_ID)
     assert result is not None
     assert result.weekly_usage == Credit.from_float(12.5)
-    assert result.remaining == CreditBalance(Credit.from_float(37.5), next_week_start())
+    assert result.remaining == CreditPeriod(Credit.from_float(37.5), Interval(week_start(), next_week_start()))
 
 
-async def test_service_get_usage_with_limits_error(
-    service: ResourceUsageService, fake_openmeter: FakeOpenMeter
-) -> None:
+async def test_service_get_usage_error(service: ResourceUsageService, fake_openmeter: FakeOpenMeter) -> None:
     """Test that OpenMeter failures are raised when querying usage for a timeframe."""
     fake_openmeter.fail_with_exception = httpx.ConnectError("boom")
     with pytest.raises(errors.ThirdPartyAPIError):
-        await service.get_usage_with_limits(
+        await service.get_usage(
             resource_pool_id=1, user_id=EXISTING_USER_ID, start_date=PERIOD_FROM, end_date=PERIOD_TO
         )
 
@@ -555,8 +628,8 @@ async def test_service_get_remaining_quota(
     if expected_credits is None:
         assert result is None
     else:
-        expected_expiry = PERIOD_TO if resets == "period" else next_week_start()
-        assert result == CreditBalance(Credit.from_float(expected_credits), expected_expiry)
+        expected_period = PERIOD if resets == "period" else Interval(week_start(), next_week_start())
+        assert result == CreditPeriod(Credit.from_float(expected_credits), expected_period)
 
 
 async def test_service_get_remaining_quota_error(service: ResourceUsageService, fake_openmeter: FakeOpenMeter) -> None:

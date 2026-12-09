@@ -23,6 +23,7 @@ from renku_data_services.resource_usage.model import (
     ResourcePoolUsage,
     ResourcesRequest,
     UserQuota,
+    to_utc,
 )
 
 logger = logging.getLogger(__file__)
@@ -162,15 +163,26 @@ class ResourceUsageService:
         start_date: datetime | None = None,
         end_date: datetime | None = None,
     ) -> ResourcePoolUsage | None:
-        """Get resource pool usage for a given timeframe."""
+        """Get resource pool usage for a given timeframe.
+
+        The user usage is only included if a user_id is given.
+        """
         if self._metering_client is None:
             return None
 
+        start_date = to_utc(start_date)
+        end_date = to_utc(end_date)
+        if start_date is not None and end_date is not None and start_date >= end_date:
+            raise errors.ValidationError(message="The start date must be before the end date.")
+
+        total_usage_query = self._metering_client.get_usage(resource_pool_id, None, start_date, end_date)
+        if user_id is None:
+            return ResourcePoolUsage(total_usage=await total_usage_query, user_usage=None)
+
         total_usage, user_usage = await asyncio.gather(
-            self._metering_client.get_usage(resource_pool_id, None, start_date, end_date),
+            total_usage_query,
             self._metering_client.get_usage(resource_pool_id, user_id, start_date, end_date),
         )
-
         return ResourcePoolUsage(total_usage=total_usage, user_usage=user_usage)
 
     async def get_limits_with_usage(
@@ -178,7 +190,10 @@ class ResourceUsageService:
         resource_pool_id: int,
         user_id: str | None,
     ) -> ResourcePoolLimitsWithUsage | None:
-        """Get the limits and corresponding usage."""
+        """Get the limits and corresponding usage.
+
+        The usage for the per-user limit is only included if a user_id is given.
+        """
         if self._metering_client is None:
             return None
 
@@ -186,19 +201,29 @@ class ResourceUsageService:
         if limits is None:
             raise errors.MissingResourceError(message=f"The resource pool with ID {resource_pool_id} does not exist")
 
-        total_usage, user_usage = await asyncio.gather(
-            self._metering_client.get_usage(
-                resource_pool_id, None, limits.total_limit.period.start, limits.total_limit.period.end
-            ),
-            self._metering_client.get_usage(
-                resource_pool_id, user_id, limits.user_limit.period.start, limits.user_limit.period.end
-            ),
+        total_usage_query = self._metering_client.get_usage(
+            resource_pool_id, None, limits.total_limit.period.start, limits.total_limit.period.end
         )
+        user_usage: Credit | None = None
+        if user_id is None:
+            total_usage = await total_usage_query
+        else:
+            total_usage, user_usage_period = await asyncio.gather(
+                total_usage_query,
+                self._metering_client.get_usage(
+                    resource_pool_id, user_id, limits.user_limit.period.start, limits.user_limit.period.end
+                ),
+            )
+            user_usage = user_usage_period.value
 
+        # NOTE: The usage is queried for the period of the limit, so the period of the limit is used. The period that
+        # the metering service reports back for the usage can differ slightly (e.g. it ends now, not in the future).
         return ResourcePoolLimitsWithUsage(
             pool_id=resource_pool_id,
-            user=LimitWithUsage.from_credit_periods(limits.user_limit, user_usage),
-            total=LimitWithUsage.from_credit_periods(limits.total_limit, total_usage),
+            user=LimitWithUsage(limit=limits.user_limit.value, usage=user_usage, period=limits.user_limit.period),
+            total=LimitWithUsage(
+                limit=limits.total_limit.value, usage=total_usage.value, period=limits.total_limit.period
+            ),
         )
 
     async def get_remaining_quota(self, resource_pool_id: int, user_id: str) -> CreditPeriod | None:

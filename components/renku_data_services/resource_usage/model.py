@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import total_ordering
-from typing import Any, cast, Self
+from typing import Any, cast
 
 from dateutil.parser import parse as parse_datetime
 from kubernetes.utils.quantity import parse_quantity
@@ -570,6 +570,15 @@ class UserQuota:
     """What the user has used in the current calendar week."""
 
 
+def to_utc(value: datetime | None) -> datetime | None:
+    """Convert a datetime to UTC, naive datetimes are assumed to already be in UTC."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
 def week_start(current_time: datetime | None = None) -> datetime:
     """Start of the calendar week (Monday 00:00 UTC) that contains the given time, or now if not given."""
     now = current_time.astimezone(UTC) if current_time is not None else datetime.now(UTC)
@@ -595,15 +604,10 @@ class LimitWithUsage:
     """Limits with corresponding usage."""
 
     limit: Credit
-    usage: Credit
+    usage: Credit | None
+    """None if the usage is not known, e.g. a per-user limit when no user is specified."""
     period: Interval
-
-    @classmethod
-    def from_credit_periods(cls, limit: CreditPeriod, usage: CreditPeriod) -> Self:
-        """Create from two credit periods, the periods have to match."""
-        if limit.period != usage.period:
-            errors.ValidationError(message="The periods for usage and limit do not match.")
-        return cls(limit=limit.value, usage=usage.value, period=limit.period)
+    """The period of the limit, the usage is measured over the same period."""
 
 
 @dataclass(frozen=True)
@@ -769,4 +773,5 @@ class ResourcePoolUsage:
     """Overview of a resource pool usage."""
 
     total_usage: CreditPeriod
-    user_usage: CreditPeriod
+    user_usage: CreditPeriod | None
+    """None if no user was specified."""

@@ -58,13 +58,20 @@ paths:
 
   /resource_pools/{resource_pool_id}/limits:
     get:
-      summary: "Get resource pool limits"
+      summary: |
+        Get resource pool limits and the corresponding usage. The usage for the per-user
+        limit is only included if the query parameter `user_id` is specified.
       parameters:
         - in: path
           name: resource_pool_id
           required: true
           schema:
             type: integer
+        - in: query
+          name: user_id
+          required: false
+          schema:
+            type: string
       responses:
         "200":
           description: "Return the resource pool limits."
@@ -228,9 +235,9 @@ components:
             usage:
               type: number
               format: double
-              description: The credits used for the corresponding period and quota
-          required:
-            - usage
+              description: |
+                The credits used for the corresponding period and quota.
+                Not set if the usage is not known, e.g. for the per-user limit when no user is specified.
     ResourceUsage:
       type: object
       additionalProperties: false

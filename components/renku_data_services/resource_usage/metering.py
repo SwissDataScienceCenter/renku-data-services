@@ -18,6 +18,8 @@ from renku_data_services.resource_usage.model import (
     Credit,
     CreditPeriod,
     Interval,
+    next_week_start,
+    to_utc,
     week_start,
 )
 
@@ -478,6 +480,8 @@ class OpenMeterClient(ResourceUsageMetering):
         If the start_date is unset it is for all time.
         If the end date is unset it is up to the present.
         """
+        start_date = to_utc(start_date)
+        end_date = to_utc(end_date)
         subject_key = self.get_resource_pool_key(resource_pool_id)
         body = MeterQueryRequest(subject=[subject_key])
         if start_date is not None:
@@ -501,8 +505,13 @@ class OpenMeterClient(ResourceUsageMetering):
 
         For the current calendar week - from 00:00 UTC time.
         """
-        now = current_time.astimezone(UTC) if current_time is not None else datetime.now(UTC)
-        return await self.get_usage(resource_pool_id, user_id, week_start(now), now)
+        now = to_utc(current_time) or datetime.now(UTC)
+        start = week_start(now)
+        if now <= start:
+            # Exactly at the start of the week nothing can have been used yet, and an empty period cannot be
+            # queried or represented as an Interval, so the usage is zero for the whole week.
+            return CreditPeriod(Credit.zero(), Interval(start, next_week_start(now)))
+        return await self.get_usage(resource_pool_id, user_id, start, now)
 
     async def get_class_rates(self, resource_pool_id: int) -> dict[int, Credit]:
         """Get the credits per hour of each resource class in a resource pool from OpenMeter.

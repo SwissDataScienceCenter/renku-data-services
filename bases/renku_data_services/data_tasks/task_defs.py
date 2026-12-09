@@ -30,6 +30,7 @@ from renku_data_services.k8s.models import K8sObject, K8sObjectFilter
 from renku_data_services.namespace.models import NamespaceKind
 from renku_data_services.notebooks.constants import AMALTHEA_SESSION_GVK
 from renku_data_services.notifications.models import UnsavedAlert
+from renku_data_services.resource_usage.model import Credit
 from renku_data_services.solr.entity_schema import all_migrations
 from renku_data_services.solr.solr_client import DefaultSolrClient
 from renku_data_services.solr.solr_migrate import SchemaMigrator
@@ -500,7 +501,7 @@ async def _check_session_quota_and_send_alerts(dm: DependencyManager) -> None:
             if remaining_quota is None:
                 continue
 
-            if remaining_quota.value.value == 0:
+            if remaining_quota.value <= Credit.zero():
                 message = f"Your session {session_name} in resource pool {resource_pool_id} has exhausted its quota"
                 log_message = (
                     f"Session {session_name} for user {user_id} has exhausted its quota in resource pool "

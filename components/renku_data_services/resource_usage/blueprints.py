@@ -51,8 +51,14 @@ class ResourceUsageBP(CustomBlueprint):
         @authenticate(self.authenticator)
         @only_admins
         @validate_db_ids
-        async def _get(_: Request, user: base_models.APIUser, resource_pool_id: int) -> JSONResponse:
-            result = await self.rr_svc.get_limits_with_usage(resource_pool_id, user.id)
+        @validate(query=apispec.ResourcePoolsResourcePoolIdLimitsGetParametersQuery)
+        async def _get(
+            _: Request,
+            user: base_models.APIUser,
+            resource_pool_id: int,
+            query: apispec.ResourcePoolsResourcePoolIdLimitsGetParametersQuery,
+        ) -> JSONResponse:
+            result = await self.rr_svc.get_limits_with_usage(resource_pool_id, query.user_id)
             if result:
                 return validated_json(
                     apispec.ResourcePoolLimitsWithUsage,
@@ -95,7 +101,7 @@ class ResourceUsageBP(CustomBlueprint):
             if result:
                 output = apispec.ResourcePoolUsage(
                     total_usage=result.total_usage.value.value,
-                    user_usage=result.user_usage.value.value,
+                    user_usage=result.user_usage.value.value if result.user_usage is not None else None,
                     start_date=result.total_usage.period.start,
                     end_date=result.total_usage.period.end,
                 )
@@ -118,12 +124,12 @@ def _pool_limits_to_apispec(limits: ResourcePoolLimitsWithUsage) -> apispec.Reso
             limit=limits.total.limit.value,
             start_date=limits.total.period.start,
             end_date=limits.total.period.end,
-            usage=limits.total.usage.value,
+            usage=limits.total.usage.value if limits.total.usage is not None else None,
         ),
         user_limit=apispec.ResourceLimitWithUsage(
             limit=limits.user.limit.value,
             start_date=limits.user.period.start,
             end_date=limits.user.period.end,
-            usage=limits.user.usage.value,
+            usage=limits.user.usage.value if limits.user.usage is not None else None,
         ),
     )
