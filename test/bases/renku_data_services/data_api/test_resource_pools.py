@@ -562,6 +562,75 @@ async def test_resource_pool_quotas(
     assert res.json.get("hibernation_warning_period") == 888
 
 
+@pytest.mark.parametrize(
+    "thresholds,expected_status_code",
+    [
+        ({"idle_threshold": 600, "hibernation_warning_period": 300}, 201),
+        ({"idle_threshold": 600, "hibernation_warning_period": 600}, 422),
+        ({"idle_threshold": 600, "hibernation_warning_period": 900}, 422),
+        # The hibernation threshold (time until deletion) does not limit the warning period
+        ({"idle_threshold": 3600, "hibernation_threshold": 300, "hibernation_warning_period": 900}, 201),
+    ],
+)
+@pytest.mark.asyncio
+async def test_resource_pool_creation_hibernation_warning_period(
+    sanic_client: SanicASGITestClient,
+    valid_resource_pool_payload: dict[str, Any],
+    thresholds: dict[str, int],
+    expected_status_code: int,
+) -> None:
+    # NOTE: Without a quota no k8s objects are created, so the test does not need a cluster
+    payload = deepcopy(valid_resource_pool_payload)
+    payload.pop("quota", None)
+    payload.pop("hibernation_threshold", None)
+    payload.update(thresholds)
+
+    _, res = await create_rp(payload, sanic_client)
+    assert res.status_code == expected_status_code, res.text
+
+
+@pytest.mark.parametrize(
+    "patch,expected_status_code,expected_idle_threshold,expected_warning_period",
+    [
+        # The stored pool has idle_threshold=86400 and hibernation_warning_period=888
+        ({"hibernation_warning_period": 1000}, 200, 86400, 1000),
+        ({"hibernation_warning_period": 86400}, 422, 86400, 888),
+        ({"idle_threshold": 600}, 422, 86400, 888),
+        ({"idle_threshold": 888}, 422, 86400, 888),
+        ({"idle_threshold": 600, "hibernation_warning_period": 300}, 200, 600, 300),
+        ({"idle_threshold": 0}, 200, None, None),
+        # The hibernation threshold is when the session shuts down after hibernated,
+        # so when this is changed the hibernation warning period and idle threshold are unaffected.
+        ({"hibernation_threshold": 300}, 200, 86400, 888),
+    ],
+)
+@pytest.mark.asyncio
+async def test_patch_resource_pool_hibernation_warning_period(
+    sanic_client: SanicASGITestClient,
+    admin_headers: dict[str, str],
+    valid_resource_pool_payload: dict[str, Any],
+    patch: dict[str, int],
+    expected_status_code: int,
+    expected_idle_threshold: int | None,
+    expected_warning_period: int | None,
+) -> None:
+    # NOTE: Without a quota no k8s objects are created, so the test does not need a cluster
+    del valid_resource_pool_payload["quota"]
+    _, res = await create_rp(valid_resource_pool_payload, sanic_client)
+    assert res.status_code == 201, res.text
+    rp = res.json
+    assert rp["idle_threshold"] == 86400
+    assert rp["hibernation_warning_period"] == 888
+
+    _, res = await sanic_client.patch(f"/api/data/resource_pools/{rp['id']}", headers=admin_headers, json=patch)
+    assert res.status_code == expected_status_code, res.text
+
+    _, res = await sanic_client.get(f"/api/data/resource_pools/{rp['id']}", headers=admin_headers)
+    assert res.status_code == 200, res.text
+    assert res.json.get("idle_threshold") == expected_idle_threshold
+    assert res.json.get("hibernation_warning_period") == expected_warning_period
+
+
 @pytest.mark.asyncio
 @pytest.mark.xdist_group("sessions")  # Needs to run on the same worker as the rest of the sessions tests
 async def test_resource_class_filtering(

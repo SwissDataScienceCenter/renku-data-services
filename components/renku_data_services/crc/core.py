@@ -307,9 +307,7 @@ def validate_resource_pool_post(
     hibernation_threshold = body.hibernation_threshold
     if hibernation_threshold == 0:
         hibernation_threshold = None
-    hibernation_warning_period = validate_hibernation_warning_period(
-        hibernation_threshold, body.hibernation_warning_period
-    )
+    hibernation_warning_period = validate_hibernation_warning_period(idle_threshold, body.hibernation_warning_period)
     if hibernation_warning_period is RESET:
         hibernation_warning_period = None
 
@@ -432,7 +430,7 @@ def validate_resource_pool_put_or_patch(
 
     platform = __validate_runtime_platform(body=body.platform) if body.platform else None
     hibernation_warning_period = validate_hibernation_warning_period(
-        body.hibernation_threshold, body.hibernation_warning_period
+        body.idle_threshold, body.hibernation_warning_period
     )
 
     cpu_limit_factorrr: None | ResetType | float = None
@@ -461,30 +459,23 @@ def validate_resource_pool_put_or_patch(
 
 
 def validate_hibernation_warning_period(
-    hibernation_threshold: int | ResetType | None, hibernation_warning_period: int | ResetType | None
+    idle_threshold: int | ResetType | None, hibernation_warning_period: int | ResetType | None
 ) -> int | ResetType | None:
-    """Validate hibernation_warning_period."""
-    if hibernation_threshold is None:
-        # cannot validate here without the existing data
-        return hibernation_warning_period
-    elif hibernation_warning_period is None:
-        return None
-    elif (
-        hibernation_warning_period == 0
-        or hibernation_threshold == 0
-        or hibernation_threshold is RESET
-        or hibernation_warning_period is RESET
-    ):
-        return RESET
-    else:
-        if hibernation_warning_period >= hibernation_threshold:
+    """Validate hibernation_warning_period against the idle threshold, which determines when a session hibernates."""
+    match idle_threshold, hibernation_warning_period:
+        case None, _:
+            # cannot validate here without the existing data
+            return hibernation_warning_period
+        case _, None:
+            return None
+        case (0 | ResetType.Reset, _) | (_, 0 | ResetType.Reset):
+            return RESET
+        case int() as idle, int() as warning if warning >= idle:
             raise errors.ValidationError(
-                message=(
-                    f"The hibernation_warning_period {hibernation_warning_period} must be "
-                    f"lower than the hibernation_threshold ({hibernation_threshold})"
-                )
+                message=f"The hibernation_warning_period {warning} must be lower than the idle_threshold ({idle})"
             )
-    return hibernation_warning_period
+        case _:
+            return hibernation_warning_period
 
 
 def validate_resource_pool_update(existing: models.ResourcePool, update: models.ResourcePoolPatch) -> None:
@@ -635,6 +626,21 @@ def validate_resource_pool_update(existing: models.ResourcePool, update: models.
         isinstance(hibernation_threshold, int) and hibernation_threshold < 0
     ):
         raise errors.ValidationError(message="Idle threshold and hibernation threshold need to be larger than 0.")
+
+    def _apply_threshold_patch(new: int | ResetType | None, existing: int | None) -> int | None:
+        """Apply a threshold patch the same way the db layer does: 0 or RESET unsets, None keeps the existing value."""
+        match new:
+            case 0 | ResetType.Reset:
+                return None
+            case int():
+                return new
+            case _:
+                return existing
+
+    validate_hibernation_warning_period(
+        _apply_threshold_patch(update.idle_threshold, existing.idle_threshold),
+        _apply_threshold_patch(update.hibernation_warning_period, existing.hibernation_warning_period),
+    )
 
     default_classes: list[models.ResourceClass] = []
     for cls in classes:
