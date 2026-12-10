@@ -305,7 +305,7 @@ class NotebooksNewBP(CustomBlueprint):
         ) -> JSONResponse:
             if SSH_PROXY_ROLE not in user.roles:
                 logger.debug(f"No {SSH_PROXY_ROLE} in user roles: {user.roles}")
-                # raise errors.ForbiddenError()
+                raise errors.ForbiddenError()
 
             session_data = await self.ssh_authorize.authorize_session_or_remote_cluster_access(
                 body.public_key, session_id
