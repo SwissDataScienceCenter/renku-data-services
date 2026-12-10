@@ -3083,12 +3083,12 @@ components:
           $ref: "#/components/schemas/RemoteConfigurationFirecrestProviderId"
     IdleThreshold:
       type: integer
-      description: A threshold in seconds after which a session gets hibernated (0 means no threshold)
+      description: A threshold in seconds after which a session gets hibernated when it is idle (0 means no threshold)
       minimum: 0
       maximum: 2147483647
     HibernationThreshold:
       type: integer
-      description: A threshold in seconds after which a session gets culled/deleted (0 means no threshold)
+      description: A threshold in seconds after which a session gets culled/deleted when it is hibernated (0 means no threshold)
       minimum: 0
       maximum: 2147483647
     HibernationWarningPeriod:
