@@ -723,6 +723,8 @@ class ResourcePoolRepository(_Base):
             if update.idle_threshold == 0 or update.idle_threshold is RESET:
                 # Using "0" removes the value
                 rp.idle_threshold = None
+                # If there is no idle threshold it makes no sense to keep the warninng period
+                rp.hibernation_warning_period = None
             elif isinstance(update.idle_threshold, int):
                 rp.idle_threshold = update.idle_threshold
             if update.hibernation_threshold == 0 or update.hibernation_threshold is RESET:
