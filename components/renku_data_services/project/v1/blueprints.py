@@ -22,7 +22,7 @@ from renku_data_services.project.v1 import apispec
 
 
 @dataclass(kw_only=True)
-class ProjectsBP(CustomBlueprint):
+class ProjectsV1BP(CustomBlueprint):
     """Handlers for manipulating projects."""
 
     project_repo: ProjectRepository
