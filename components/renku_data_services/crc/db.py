@@ -8,6 +8,7 @@ it all in one place.
 
 from __future__ import annotations
 
+import os
 from asyncio import gather
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection, Coroutine, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -2220,12 +2221,22 @@ class ResourceFlavorRepository:
             await session.delete(flavor)
 
 
+def _default_priority_class_enabled_from_env() -> bool:
+    """Whether sessions in pools without a quota use the default priority class.
+
+    Turn it off with NB_SESSIONS__DEFAULT_PRIORITY_CLASS_ENABLED=false when the data service cannot manage
+    priority classes (they are cluster scoped), so session pods do not reference a class that does not exist.
+    """
+    return os.environ.get("NB_SESSIONS__DEFAULT_PRIORITY_CLASS_ENABLED", "true").lower() == "true"
+
+
 @dataclass
 class QuotaRepository:
     """Adapter for CRUD operations on resource quotas and priority classes in k8s."""
 
     rq_client: ResourceQuotaClient
     pc_client: PriorityClassClient
+    default_priority_class_enabled: bool = field(default_factory=_default_priority_class_enabled_from_env)
     _label_name: str = field(init=False, default="app")
     _label_value: str = field(init=False, default="renku")
 
@@ -2269,10 +2280,10 @@ class QuotaRepository:
         if res_quota.manifest.to_dict().get("spec", {}).get("scopeSelector") != scope_selector:
             await self.rq_client.patch_resource_quota(quota_id, {"spec": {"scopeSelector": scope_selector}}, cluster_id)
 
-    def priority_class_name(self, resource_class: models.ResourceClass) -> str:
-        """Return the priority class for a session or a job in the resource class."""
+    def priority_class_name(self, resource_class: models.ResourceClass) -> str | None:
+        """Return the priority class for a session or a job in the resource class, None for no priority class."""
         if not resource_class.quota:
-            return DEFAULT_SESSION_PRIORITY_CLASS
+            return DEFAULT_SESSION_PRIORITY_CLASS if self.default_priority_class_enabled else None
         if resource_class.preemptible:
             return models.preemptible_priority_class_name(resource_class.quota)
         return resource_class.quota
@@ -2292,7 +2303,9 @@ class QuotaRepository:
         )
 
     async def ensure_default_priority_class(self, cluster_id: ClusterId) -> None:
-        """Create the priority class of resource pools without a quota if it is missing."""
+        """Create the priority class of resource pools without a quota if it is missing and enabled."""
+        if not self.default_priority_class_enabled:
+            return
         await self._ensure_priority_class(
             K8sPriorityClass.new(
                 name=DEFAULT_SESSION_PRIORITY_CLASS,
