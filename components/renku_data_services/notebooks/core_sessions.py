@@ -647,7 +647,7 @@ def _get_non_interactive_culling(
     # currently hard code max job runtime (=max_age) and maximum time a
     # finished job stays around for logs (hibernation_threshold)
     hibernation_threshold: timedelta = timedelta(hours=24)
-    max_age: timedelta = timedelta(hours=8)  ## TODO this will be a new field on resource pool
+    max_age: timedelta = timedelta(hours=24)  ## TODO this will be a new field on resource pool
 
     return Culling(
         maxAge=max_age,
