@@ -355,7 +355,7 @@ class SSHKeyRepository:
                 SSHKeyORM.fingerprint == fingerprint
             ),
             select(sa_cast(ClusterSshSettingsORM.id, String).label("id"), literal("cluster").label("source")).where(
-                ClusterSshSettingsORM.public_host_key_fingerprint == fingerprint
+                ClusterSshSettingsORM.public_auth_key_fingerprint == fingerprint
             ),
         )
         async with self.session_maker() as session:
