@@ -813,6 +813,91 @@ async def create_session_secret_slot(sanic_client: SanicASGITestClient, user_hea
     return create_session_secret_slot_helper
 
 
+@pytest.fixture
+def create_storage_flavor(sanic_client: SanicASGITestClient, admin_headers: dict[str, str]):
+    """Fixture for creating a new storage flavor."""
+
+    async def create_storage_flavor_helper(
+        headers: dict[str, str] | None = None, **kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
+        headers = headers if headers is not None else admin_headers
+        payload = {
+            "k8s_storage_class_name": "some-storage-class",
+            "display_name": "A storage flavor",
+            "min_size": 8,
+            "admin_documentation": "Admin docs.",
+            "documentation": "User docs.",
+        }
+        payload.update(kwargs.copy())
+        _, res = await sanic_client.post("/api/data/storage_flavors", headers=headers, json=payload)
+        assert res.status_code == 201, res.text
+        return res.json
+
+    return create_storage_flavor_helper
+
+
+@pytest.fixture
+def create_storage_quota(
+    sanic_client: SanicASGITestClient, admin_headers: dict[str, str], create_resource_pool, create_storage_flavor
+):
+    """Fixture for creating a new storage quota."""
+
+    async def create_storage_quota_helper(**kwargs: dict[str, Any]) -> dict[str, Any]:
+        payload = {
+            "total_size": 64,
+            "max_size": 16,
+        }
+        payload.update(kwargs.copy())
+        if payload.get("resource_pool_id") is None:
+            rp = await create_resource_pool(admin=True, public=False)
+            payload["resource_pool_id"] = rp["id"]
+        if payload.get("storage_flavor_id") is None:
+            sf = await create_storage_flavor()
+            payload["storage_flavor_id"] = sf["id"]
+        _, res = await sanic_client.post("/api/data/storage_quotas", headers=admin_headers, json=payload)
+        assert res.status_code == 201, res.text
+        return res.json
+
+    return create_storage_quota_helper
+
+
+@pytest.fixture
+def create_project_storage(
+    sanic_client: SanicASGITestClient,
+    admin_headers: dict[str, str],
+    user_headers: dict[str, str],
+    regular_user: UserInfo,
+    create_resource_pool,
+    create_storage_quota,
+    create_project,
+):
+    """Fixture for creating a new project storage."""
+
+    async def create_project_storage_helper(
+        headers: dict[str, str] | None = None, **kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
+        payload = {"requested_size": 16, "mount_path": "store"}
+        payload.update(kwargs.copy())
+        if payload.get("project_id") is None:
+            project = await create_project(sanic_client, name="Test Project")
+            payload["project_id"] = project["id"]
+        if payload.get("storage_quota_id") is None:
+            rp = await create_resource_pool(admin=True, public=False)
+            _, res = await sanic_client.post(
+                f"/api/data/resource_pools/{rp['id']}/members",
+                headers=admin_headers,
+                json=[{"member_type": "user", "id": regular_user.id, "role": "viewer"}],
+            )
+            sq = await create_storage_quota(resource_pool_id=rp["id"])
+            payload["storage_quota_id"] = sq["id"]
+        headers = headers if headers is not None else user_headers
+        _, res = await sanic_client.post("/api/data/storages", headers=headers, json=payload)
+        assert res.status_code == 201, res.text
+        return res.json
+
+    return create_project_storage_helper
+
+
 @pytest_asyncio.fixture
 async def create_resource_pool(cluster, sanic_client, user_headers, admin_headers, valid_resource_pool_payload):
     async def create_resource_pool_helper(admin: bool = False, **payload) -> dict[str, Any]:

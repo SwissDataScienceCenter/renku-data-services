@@ -24,6 +24,7 @@ from renku_data_services.base_models.metrics import MetricsService, ProjectCreat
 from renku_data_services.base_models.validation import validate_and_dump, validated_json
 from renku_data_services.data_connectors.db import DataConnectorRepository
 from renku_data_services.errors import errors
+from renku_data_services.notebooks.api.classes.k8s_client import NotebookK8sClient
 from renku_data_services.project import apispec
 from renku_data_services.project import models as project_models
 from renku_data_services.project.core import (
@@ -41,7 +42,6 @@ from renku_data_services.project.db import (
     ProjectSessionSecretRepository,
 )
 from renku_data_services.session.db import SessionRepository
-from renku_data_services.storage.project_storage_k8s import ProjectStorageK8s
 from renku_data_services.users.db import UserRepo
 
 
@@ -58,7 +58,7 @@ class ProjectsBP(CustomBlueprint):
     session_repo: SessionRepository
     session_secret_repo: ProjectSessionSecretRepository
     metrics: MetricsService
-    project_storage_k8s: ProjectStorageK8s
+    k8s_client: NotebookK8sClient
 
     def get_all(self) -> BlueprintFactoryResponse:
         """List all projects."""
@@ -279,9 +279,8 @@ class ProjectsBP(CustomBlueprint):
         @authenticate(self.authenticator)
         @only_authenticated
         async def _delete(_: Request, user: base_models.APIUser, project_id: ULID) -> HTTPResponse:
-            deleted = await self.project_repo.delete_project(user=user, project_id=project_id)
-            if deleted:
-                await self.project_storage_k8s.delete_volume(deleted.id)
+            # TODO: handle project storage deletion
+            await self.project_repo.delete_project(user=user, project_id=project_id, k8s_client=self.k8s_client)
             return HTTPResponse(status=204)
 
         return "/projects/<project_id:ulid>", ["DELETE"], _delete

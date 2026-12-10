@@ -8,16 +8,17 @@ it all in one place.
 
 from __future__ import annotations
 
+import os
 from asyncio import gather
-from collections.abc import AsyncGenerator, Callable, Collection, Coroutine, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection, Coroutine, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Concatenate, Optional, ParamSpec, TypeVar
 from uuid import uuid4
 
 from sqlalchemy import NullPool, delete, false, select, true
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.orm import selectinload
+from sqlalchemy.ext.asyncio import AsyncScalarResult, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import contains_eager, joinedload, selectinload
 from sqlalchemy.sql import Select, or_
 from ulid import ULID
 
@@ -27,12 +28,17 @@ from renku_data_services.app_config import logging
 from renku_data_services.authz.authz import Authz, AuthzOperation
 from renku_data_services.authz.models import Change, Member, MembershipChange, Role, Scope
 from renku_data_services.base_models import RESET
+from renku_data_services.base_models.bytesize import ByteSize
 from renku_data_services.base_models.core import ResetType, ResourceType, Slug
 from renku_data_services.connected_services.models import ConnectionStatus
 from renku_data_services.connected_services.orm import OAuth2ClientORM, OAuth2ConnectionORM
 from renku_data_services.crc import models
 from renku_data_services.crc import orm as schemas
-from renku_data_services.crc.constants import PREEMPTIBLE_PRIORITY_VALUE, SESSION_PRIORITY_VALUE
+from renku_data_services.crc.constants import (
+    DEFAULT_SESSION_PRIORITY_CLASS,
+    PREEMPTIBLE_PRIORITY_VALUE,
+    SESSION_PRIORITY_VALUE,
+)
 from renku_data_services.crc.core import (
     calculate_usage_hours,
     validate_resource_class_update,
@@ -45,13 +51,17 @@ from renku_data_services.crc.models import (
     ResourcePoolMemberIdentifier,
     SavedClusterSettings,
     SessionProtocol,
+    SshKeyPair,
 )
-from renku_data_services.crc.orm import ClusterORM
+from renku_data_services.crc.orm import ClusterORM, ClusterSshSettingsORM
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.k8s.client_interfaces import PriorityClassClient, ResourceQuotaClient
+from renku_data_services.k8s.config import ClusterInfo
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
 from renku_data_services.k8s.models import DeletePropagationPolicy, K8sPriorityClass
 from renku_data_services.resource_usage.core import ResourceUsageService
 from renku_data_services.resource_usage.db import ResourceRequestsRepo
+from renku_data_services.storage import orm as storage_schemas
 from renku_data_services.users.db import UserRepo
 from renku_data_services.utils.core import with_db_transaction
 
@@ -69,7 +79,7 @@ class _Base:
         self.authz: Authz = authz
 
 
-_ORM = TypeVar("_ORM", schemas.ResourcePoolORM, schemas.ResourceClassORM)
+_ORM = TypeVar("_ORM", schemas.ResourcePoolORM, schemas.ResourceClassORM, schemas.StorageQuotaORM)
 
 
 async def _filter_by_authz(
@@ -219,6 +229,12 @@ class ResourcePoolQueryRepository:
                 select(schemas.ResourcePoolORM).where(schemas.ResourcePoolORM.quota.is_not(None))
             )
             return [(rp.quota, rp.get_cluster_id()) for rp in res if rp.quota]
+
+    async def get_cluster_ids_without_quota(self) -> set[ClusterId]:
+        """Get the cluster of every resource pool that has no quota."""
+        async with self.session_maker() as session:
+            res = await session.scalars(select(schemas.ResourcePoolORM).where(schemas.ResourcePoolORM.quota.is_(None)))
+            return {rp.get_cluster_id() for rp in res}
 
     async def get_resource_pools(
         self, api_user: base_models.APIUser, id: int | None = None, name: Optional[str] = None
@@ -440,6 +456,7 @@ class ResourcePoolRepository(_Base):
         session_maker: Callable[..., AsyncSession],
         quotas_repo: QuotaRepository,
         authz: Authz,
+        cluster_repository: ClusterRepository,
         resource_usage_service: ResourceUsageService | None = None,
         resource_requests_repo: ResourceRequestsRepo | None = None,
         member_repo: MemberRepository | None = None,
@@ -452,7 +469,7 @@ class ResourcePoolRepository(_Base):
             resource_usage_service=resource_usage_service,
             resource_requests_repo=resource_requests_repo,
         )
-        self.__cluster_repo = ClusterRepository(session_maker=self.session_maker)
+        self.__cluster_repo = cluster_repository
         self.member_repo = member_repo
 
     async def initialize(self, async_connection_url: str, rp: models.UnsavedResourcePool) -> None:
@@ -1872,15 +1889,47 @@ class MemberRepository(_Base):
 
 
 @dataclass
+class ClusterConfigFinder:
+    """Finds clusters for use with the k8s_clients."""
+
+    session_maker: Callable[..., AsyncSession]
+
+    async def select_all(self, cluster_id: ULID | None = None) -> AsyncGenerator[ClusterInfo, Any]:
+        """Get cluster settings from the database."""
+
+        async with self.session_maker() as session:
+            query = select(ClusterORM)
+            if cluster_id is not None:
+                query = query.where(ClusterORM.id == cluster_id)
+
+            clusters = await session.stream_scalars(query)
+            async for cluster in clusters:
+                yield ClusterInfo(id=ClusterId(cluster.id), config_name=cluster.config_name)
+
+
+@dataclass
 class ClusterRepository:
     """Repository for cluster configurations."""
 
     session_maker: Callable[..., AsyncSession]
+    remote_ssh_setup: RemoteClusterSshSetup
+
+    async def find_by_fingerprint(self, pk_fingerprint: str) -> SavedClusterSettings | None:
+        """Looks up a cluster using the fingerprint of the public key used to authenticate at its ssh proxy."""
+        async with self.session_maker() as session:
+            stmt = (
+                select(ClusterORM)
+                .join(ClusterORM.ssh_settings)
+                .where(ClusterSshSettingsORM.public_auth_key_fingerprint == pk_fingerprint)
+                .options(contains_eager(ClusterORM.ssh_settings))
+            )
+            cluster = (await session.scalars(stmt)).one_or_none()
+            return cluster.dump() if cluster else None
 
     async def select_all(self, cluster_id: ULID | None = None) -> AsyncGenerator[SavedClusterSettings, Any]:
         """Get cluster configurations from the database."""
         async with self.session_maker() as session:
-            query = select(ClusterORM)
+            query = select(ClusterORM).options(joinedload(ClusterORM.ssh_settings))
             if cluster_id is not None:
                 query = query.where(ClusterORM.id == cluster_id)
 
@@ -1896,7 +1945,9 @@ class ClusterRepository:
         raise errors.MissingResourceError(message=f"Cluster definition id='{cluster_id}' does not exist.")
 
     @_only_admins
-    async def insert(self, api_user: base_models.APIUser, cluster: ClusterSettings) -> ClusterSettings:
+    async def insert(
+        self, api_user: base_models.APIUser, cluster: ClusterSettings
+    ) -> tuple[SavedClusterSettings, SshKeyPair | None]:
         """Creates a new cluster configuration."""
 
         cluster_orm = ClusterORM.load(cluster)
@@ -1914,20 +1965,47 @@ class ClusterRepository:
                     "please try a different one.",
                     quiet=True,
                 )
+
             session.add(cluster_orm)
             await session.flush()
             await session.refresh(cluster_orm)
 
-            return cluster_orm.dump()
+            kpair: SshKeyPair | None = None
+            if cluster.ssh_settings:
+                cluster_id = ClusterId(cluster_orm.id)
+                ssh_settings, kpair = await self.remote_ssh_setup.setup_remote_cluster(cluster_id, cluster.ssh_settings)
+                cluster_orm.ssh_settings = ClusterSshSettingsORM.load(ssh_settings)
+
+            return cluster_orm.dump(), kpair
 
     @_only_admins
     async def update(self, api_user: base_models.APIUser, cluster: ClusterPatch, cluster_id: ULID) -> ClusterSettings:
         """Updates a cluster configuration."""
 
         async with self.session_maker() as session, session.begin():
-            saved_cluster = (await session.scalars(select(ClusterORM).where(ClusterORM.id == cluster_id))).one_or_none()
+            saved_cluster = (
+                await session.scalars(
+                    select(ClusterORM).options(joinedload(ClusterORM.ssh_settings)).where(ClusterORM.id == cluster_id)
+                )
+            ).one_or_none()
             if saved_cluster is None:
                 raise errors.MissingResourceError(message=f"Cluster definition id='{cluster_id}' does not exist.")
+
+            if cluster.ssh_settings:
+                patch = cluster.ssh_settings
+                if saved_cluster.ssh_settings is None:
+                    create_ssh = patch.to_create_model()
+                    create_ssh, _ = await self.remote_ssh_setup.setup_remote_cluster(ClusterId(cluster_id), create_ssh)
+                    saved_cluster.ssh_settings = ClusterSshSettingsORM.load(create_ssh)
+                else:
+                    if patch.target_host:
+                        saved_cluster.ssh_settings.target_host = patch.target_host
+                    if patch.target_port:
+                        saved_cluster.ssh_settings.target_port = patch.target_port
+                    if patch.username:
+                        saved_cluster.ssh_settings.username = patch.username
+                    if patch.public_host_key:
+                        saved_cluster.ssh_settings.public_host_key = patch.public_host_key
 
             _new_session_protocol = cluster.session_protocol or saved_cluster.session_protocol
             if isinstance(_new_session_protocol, SessionProtocol):
@@ -1974,6 +2052,8 @@ class ClusterRepository:
                         setattr(saved_cluster, key, None)
                     case "session_tls_secret_name", ResetType.Reset:
                         setattr(saved_cluster, key, None)
+                    case "ssh_settings", _:
+                        pass
                     case _, None:
                         # Do not modify a value which has not been set in the patch
                         pass
@@ -2021,6 +2101,8 @@ class ClusterRepository:
             r = await session.scalars(select(ClusterORM).where(ClusterORM.id == cluster_id))
             cluster = r.one_or_none()
             if cluster is not None:
+                if cluster.ssh_settings:
+                    await self.remote_ssh_setup.delete_remote_cluster_key(api_user, ClusterId(cluster_id))
                 await session.delete(cluster)
 
 
@@ -2139,12 +2221,22 @@ class ResourceFlavorRepository:
             await session.delete(flavor)
 
 
+def _default_priority_class_enabled_from_env() -> bool:
+    """Whether sessions in pools without a quota use the default priority class.
+
+    Turn it off with NB_SESSIONS__DEFAULT_PRIORITY_CLASS_ENABLED=false when the data service cannot manage
+    priority classes (they are cluster scoped), so session pods do not reference a class that does not exist.
+    """
+    return os.environ.get("NB_SESSIONS__DEFAULT_PRIORITY_CLASS_ENABLED", "true").lower() == "true"
+
+
 @dataclass
 class QuotaRepository:
     """Adapter for CRUD operations on resource quotas and priority classes in k8s."""
 
     rq_client: ResourceQuotaClient
     pc_client: PriorityClassClient
+    default_priority_class_enabled: bool = field(default_factory=_default_priority_class_enabled_from_env)
     _label_name: str = field(init=False, default="app")
     _label_value: str = field(init=False, default="renku")
 
@@ -2189,9 +2281,9 @@ class QuotaRepository:
             await self.rq_client.patch_resource_quota(quota_id, {"spec": {"scopeSelector": scope_selector}}, cluster_id)
 
     def priority_class_name(self, resource_class: models.ResourceClass) -> str | None:
-        """Return the priority class for a session or a job in the resource class."""
+        """Return the priority class for a session or a job in the resource class, None for no priority class."""
         if not resource_class.quota:
-            return None
+            return DEFAULT_SESSION_PRIORITY_CLASS if self.default_priority_class_enabled else None
         if resource_class.preemptible:
             return models.preemptible_priority_class_name(resource_class.quota)
         return resource_class.quota
@@ -2206,6 +2298,22 @@ class QuotaRepository:
                 value=PREEMPTIBLE_PRIORITY_VALUE,
                 preemption_policy="Never",
                 description="Renku resource quota priority class for preemptible resource classes",
+                labels={self._label_name: self._label_value},
+            )
+        )
+
+    async def ensure_default_priority_class(self, cluster_id: ClusterId) -> None:
+        """Create the priority class of resource pools without a quota if it is missing and enabled."""
+        if not self.default_priority_class_enabled:
+            return
+        await self._ensure_priority_class(
+            K8sPriorityClass.new(
+                name=DEFAULT_SESSION_PRIORITY_CLASS,
+                cluster=cluster_id,
+                global_default=False,
+                value=SESSION_PRIORITY_VALUE,
+                preemption_policy="PreemptLowerPriority",
+                description="Renku priority class for resource pools without a quota",
                 labels={self._label_name: self._label_value},
             )
         )
@@ -2235,3 +2343,315 @@ class QuotaRepository:
         patch = quota.to_patch({self._label_name: self._label_value})
         patched_quota = await self.rq_client.patch_resource_quota(quota.id, patch, cluster_id)
         return models.Quota.from_k8s_resource_quota(patched_quota)
+
+
+class StorageFlavorRepository:
+    """Repository for storage flavors."""
+
+    async def get_all_storage_flavors(
+        self, session: AsyncSession, user: base_models.APIUser
+    ) -> AsyncIterator[models.StorageFlavor]:
+        """Get all storage flavors from the database."""
+        stream = await self._get_all_storage_flavors_orm(session=session, user=user)
+        async for sf_orm in stream:
+            yield sf_orm.dump()
+
+    async def _get_all_storage_flavors_orm(
+        self, session: AsyncSession, user: base_models.APIUser
+    ) -> AsyncScalarResult[schemas.StorageFlavorORM]:
+        if user.id is None or not user.is_admin:
+            raise errors.ForbiddenError(message="You do not have the required permissions for this operation.")
+        stmt = select(schemas.StorageFlavorORM).order_by(schemas.StorageFlavorORM.id.asc())
+        return await session.stream_scalars(stmt)
+
+    async def get_storage_flavor_or_none(
+        self, session: AsyncSession, user: base_models.APIUser, storage_flavor_id: ULID
+    ) -> models.StorageFlavor | None:
+        """Get a storage flavor from the database."""
+        sf_orm = await self._get_storage_flavor_or_none_orm(
+            session=session, user=user, storage_flavor_id=storage_flavor_id
+        )
+        return sf_orm.dump() if sf_orm is not None else None
+
+    async def get_storage_flavor(
+        self, session: AsyncSession, user: base_models.APIUser, storage_flavor_id: ULID
+    ) -> models.StorageFlavor:
+        """Get a storage flavor from the database."""
+        storage_flavor = await self.get_storage_flavor_or_none(
+            session=session, user=user, storage_flavor_id=storage_flavor_id
+        )
+        if storage_flavor is None:
+            raise errors.MissingResourceError(message=f"Storage flavor '{str(storage_flavor_id)}' does not exist.")
+        return storage_flavor
+
+    async def _get_storage_flavor_or_none_orm(
+        self, session: AsyncSession, user: base_models.APIUser, storage_flavor_id: ULID
+    ) -> schemas.StorageFlavorORM | None:
+        if user.id is None or not user.is_admin:
+            raise errors.ForbiddenError(message="You do not have the required permissions for this operation.")
+        stmt = select(schemas.StorageFlavorORM).where(schemas.StorageFlavorORM.id == storage_flavor_id)
+        res = await session.scalars(stmt)
+        return res.one_or_none()
+
+    async def insert_storage_flavor(
+        self, session: AsyncSession, user: base_models.APIUser, storage_flavor: models.UnsavedStorageFlavor
+    ) -> models.StorageFlavor:
+        """Insert a new storage flavor into the database."""
+        if user.id is None or not user.is_admin:
+            raise errors.ForbiddenError(message="You do not have the required permissions for this operation.")
+
+        sf_orm = schemas.StorageFlavorORM(
+            k8s_storage_class_name=storage_flavor.k8s_storage_class_name,
+            display_name=storage_flavor.display_name,
+            min_size=storage_flavor.min_size_bytes,
+            admin_documentation=storage_flavor.admin_documentation,
+            documentation=storage_flavor.documentation,
+        )
+
+        session.add(sf_orm)
+        await session.flush()
+        return sf_orm.dump()
+
+    async def update_storage_flavor(
+        self,
+        session: AsyncSession,
+        user: base_models.APIUser,
+        storage_flavor_id: ULID,
+        patch: models.StorageFlavorPatch,
+        etag: str,
+    ) -> models.StorageFlavor:
+        """Update a storage flavor in the database."""
+        sf_orm = await self._get_storage_flavor_or_none_orm(
+            session=session, user=user, storage_flavor_id=storage_flavor_id
+        )
+        if sf_orm is None:
+            raise errors.MissingResourceError(message=f"Storage flavor '{str(storage_flavor_id)}' does not exist.")
+
+        current_etag = sf_orm.dump().etag
+        if current_etag != etag:
+            raise errors.ConflictError(message=f"Current ETag is {current_etag}, not {etag}.")
+
+        if patch.display_name is not None:
+            sf_orm.display_name = patch.display_name
+        if patch.min_size_bytes is not None:
+            sf_orm.min_size = patch.min_size_bytes
+        if patch.admin_documentation == "":
+            sf_orm.admin_documentation = None
+        elif patch.admin_documentation is not None:
+            sf_orm.admin_documentation = patch.admin_documentation
+        if patch.documentation == "":
+            sf_orm.documentation = None
+        elif patch.documentation is not None:
+            sf_orm.documentation = patch.documentation
+
+        await session.flush()
+        await session.refresh(sf_orm)
+        return sf_orm.dump()
+
+    async def delete_storage_flavor(
+        self,
+        session: AsyncSession,
+        user: base_models.APIUser,
+        storage_flavor_id: ULID,
+    ) -> None:
+        """Delete a storage flavor from the database."""
+        sf_orm = await self._get_storage_flavor_or_none_orm(
+            session=session, user=user, storage_flavor_id=storage_flavor_id
+        )
+        if sf_orm is None:
+            return None
+        await session.delete(sf_orm)
+        await session.flush()
+        return None
+
+
+class StorageQuotaRepository:
+    """Repository for storage quotas."""
+
+    def __init__(self, storage_flavor_repo: StorageFlavorRepository, authz: Authz) -> None:
+        self.storage_flavor_repo = storage_flavor_repo
+        self.authz: Authz = authz
+
+    async def get_all_storage_quotas(
+        self, session: AsyncSession, user: base_models.APIUser
+    ) -> AsyncIterator[models.StorageQuota]:
+        """Get all storage quotas from the database."""
+        stream = await self._get_all_storage_quotas_orm(session=session, user=user)
+        async for sq_orm in stream:
+            yield sq_orm.dump()
+
+    async def _get_all_storage_quotas_orm(
+        self, session: AsyncSession, user: base_models.APIUser
+    ) -> AsyncScalarResult[schemas.StorageQuotaORM]:
+        stmt = (
+            select(schemas.StorageQuotaORM)
+            .join(schemas.StorageQuotaORM.resource_pool)
+            .order_by(schemas.StorageQuotaORM.id.asc())
+        )
+        # NOTE: The line below ensures that the right users can access the right resources, do not remove.
+        stmt = await _filter_by_authz(user, stmt, self.authz)
+        return await session.stream_scalars(stmt)
+
+    async def get_storage_quota_or_none(
+        self, session: AsyncSession, user: base_models.APIUser, storage_quota_id: ULID
+    ) -> models.StorageQuota | None:
+        """Get a storage quota from the database."""
+        sq_orm = await self._get_storage_quota_or_none_orm(
+            session=session, user=user, storage_quota_id=storage_quota_id
+        )
+        return sq_orm.dump() if sq_orm is not None else None
+
+    async def get_storage_quota(
+        self, session: AsyncSession, user: base_models.APIUser, storage_quota_id: ULID
+    ) -> models.StorageQuota:
+        """Get a storage quota from the database."""
+        storage_quota = await self.get_storage_quota_or_none(
+            session=session, user=user, storage_quota_id=storage_quota_id
+        )
+        if storage_quota is None:
+            raise errors.MissingResourceError(
+                message=f"Storage quota with ID '{str(storage_quota_id)}' does not exist "
+                "or you do not have access to it."
+            )
+        return storage_quota
+
+    async def _get_storage_quota_or_none_orm(
+        self, session: AsyncSession, user: base_models.APIUser, storage_quota_id: ULID
+    ) -> schemas.StorageQuotaORM | None:
+        stmt = select(schemas.StorageQuotaORM).where(schemas.StorageQuotaORM.id == storage_quota_id)
+        res = await session.scalars(stmt)
+        sq_orm = res.one_or_none()
+        if sq_orm is None:
+            return None
+        authorized = user.is_admin or await self.authz.has_permission(
+            user, ResourceType.resource_pool, sq_orm.resource_pool_id, Scope.READ
+        )
+        return sq_orm if authorized else None
+
+    async def insert_storage_quota(
+        self, session: AsyncSession, user: base_models.APIUser, storage_quota: models.UnsavedStorageQuota
+    ) -> models.StorageQuota:
+        """Insert a new storage quota into the database."""
+        if user.id is None or not user.is_admin:
+            raise errors.ForbiddenError(message="You do not have the required permissions for this operation.")
+
+        resource_pool_id = storage_quota.resource_pool_id
+        rp_stmt = select(schemas.ResourcePoolORM).where(schemas.ResourcePoolORM.id == resource_pool_id)
+        rp_res = await session.scalars(rp_stmt)
+        rp_orm = rp_res.one_or_none()
+        if rp_orm is None:
+            raise errors.MissingResourceError(message=f"The resource pool with ID {resource_pool_id} does not exist.")
+
+        storage_flavor_id = storage_quota.storage_flavor_id
+        await self.storage_flavor_repo.get_storage_flavor(
+            session=session, user=user, storage_flavor_id=storage_flavor_id
+        )
+
+        sq_orm = schemas.StorageQuotaORM(
+            resource_pool_id=resource_pool_id,
+            storage_flavor_id=storage_flavor_id,
+            total_size=storage_quota.total_size_bytes,
+            max_size=storage_quota.max_size_bytes,
+        )
+
+        session.add(sq_orm)
+        await session.flush()
+        await session.refresh(sq_orm)
+        return sq_orm.dump()
+
+    async def update_storage_quota(
+        self,
+        session: AsyncSession,
+        user: base_models.APIUser,
+        storage_quota_id: ULID,
+        patch: models.StorageQuotaPatch,
+        etag: str,
+    ) -> models.StorageQuota:
+        """Update a storage quota in the database."""
+        if user.id is None or not user.is_admin:
+            raise errors.ForbiddenError(message="You do not have the required permissions for this operation.")
+        sq_orm = await self._get_storage_quota_or_none_orm(
+            session=session, user=user, storage_quota_id=storage_quota_id
+        )
+        if sq_orm is None:
+            raise errors.MissingResourceError(
+                message=f"Storage quota with ID '{str(storage_quota_id)}' does not exist."
+            )
+
+        current_etag = sq_orm.dump().etag
+        if current_etag != etag:
+            raise errors.ConflictError(message=f"Current ETag is {current_etag}, not {etag}.")
+
+        if patch.total_size_bytes is not None:
+            sq_orm.total_size = patch.total_size_bytes
+        if patch.max_size_bytes is not None:
+            sq_orm.max_size = patch.max_size_bytes
+
+        await session.flush()
+        await session.refresh(sq_orm)
+        return sq_orm.dump()
+
+    async def delete_storage_quota(
+        self,
+        session: AsyncSession,
+        user: base_models.APIUser,
+        storage_quota_id: ULID,
+    ) -> None:
+        """Delete a storage quota from the database."""
+        if user.id is None or not user.is_admin:
+            raise errors.ForbiddenError(message="You do not have the required permissions for this operation.")
+        sq_orm = await self._get_storage_quota_or_none_orm(
+            session=session, user=user, storage_quota_id=storage_quota_id
+        )
+        if sq_orm is None:
+            return None
+        await session.delete(sq_orm)
+        await session.flush()
+        return None
+
+    async def get_storage_quota_resources(
+        self, session: AsyncSession, user: base_models.APIUser, storage_quota_id: ULID
+    ) -> models.StorageQuotaResources:
+        """Get a report of consumed resources of a storage quota from the database."""
+        sq_orm = await self._get_storage_quota_or_none_orm(
+            session=session, user=user, storage_quota_id=storage_quota_id
+        )
+        if sq_orm is None:
+            raise errors.MissingResourceError(
+                message=f"Storage quota with ID '{str(storage_quota_id)}' does not exist "
+                "or you do not have access to it."
+            )
+
+        stmt = (
+            select(storage_schemas.ProjectStorageV2ORM)
+            .where(storage_schemas.ProjectStorageV2ORM.storage_quota_id == storage_quota_id)
+            .order_by(storage_schemas.ProjectStorageV2ORM.id.asc())
+        )
+        stream = await session.stream_scalars(stmt)
+
+        allocated_size = ByteSize(0)
+        requested_size = ByteSize(0)
+        async for storage_orm in stream:
+            if (
+                storage_orm.k8s_pvc_name
+                and storage_orm.actual_size is not None
+                and storage_orm.actual_size > storage_orm.requested_size
+            ):
+                allocated_size += storage_orm.actual_size
+            elif storage_orm.k8s_pvc_name:
+                allocated_size += storage_orm.requested_size
+            else:
+                requested_size += storage_orm.requested_size
+
+        free_size: ByteSize
+        if allocated_size + requested_size >= sq_orm.total_size:
+            free_size = ByteSize(0)
+        else:
+            free_size = sq_orm.total_size - allocated_size - requested_size
+
+        return models.StorageQuotaResources(
+            id=storage_quota_id,
+            allocated_size_bytes=allocated_size,
+            requested_size_bytes=requested_size,
+            free_size_bytes=free_size,
+        )

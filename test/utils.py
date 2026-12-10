@@ -19,7 +19,6 @@ from kubernetes import watch
 from kubernetes.client import V1ObjectMeta
 from sanic import Request
 from sanic_testing.testing import ASGI_HOST, ASGI_PORT, SanicASGITestClient, TestingResponse
-from ulid import ULID
 
 import renku_data_services.base_models as base_models
 from renku_data_services.authn.api.core import ScopeVerifier
@@ -27,19 +26,22 @@ from renku_data_services.authn.dummy import DummyAuthenticator, DummyUserStore
 from renku_data_services.authn.renku import RenkuSelfAuthenticator, RenkuSelfTokenMint
 from renku_data_services.authz.authz import Authz
 from renku_data_services.authz.config import AuthzConfig
-from renku_data_services.base_models.bytesize import ByteSize
 from renku_data_services.base_models.metrics import MetricsService
 from renku_data_services.capacity_reservation.db import CapacityReservationRepository, OccurrenceRepository
 from renku_data_services.connected_services.db import ConnectedServicesRepository
 from renku_data_services.connected_services.oauth_http import DefaultOAuthHttpClientFactory
 from renku_data_services.crc import models as rp_models
 from renku_data_services.crc.db import (
+    ClusterConfigFinder,
     ClusterRepository,
     MemberRepository,
     QuotaRepository,
     ResourceFlavorRepository,
     ResourcePoolRepository,
+    StorageFlavorRepository,
+    StorageQuotaRepository,
 )
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.data_api.config import Config
 from renku_data_services.data_api.dependencies import DependencyManager
 from renku_data_services.data_connectors.db import DataConnectorRepository, DataConnectorSecretRepository
@@ -57,12 +59,10 @@ from renku_data_services.k8s.clients import (
 )
 from renku_data_services.k8s.config import KubeConfigEnv, get_clusters
 from renku_data_services.k8s.db import K8sDbCache
-from renku_data_services.k8s.models import K8sPersistentVolumeClaim
 from renku_data_services.message_queue.db import ReprovisioningRepository
 from renku_data_services.metrics.db import MetricsRepository
 from renku_data_services.namespace.db import GroupRepository
 from renku_data_services.notebooks.api.classes.data_service import GitProviderHelper
-from renku_data_services.notebooks.api.classes.k8s_client import NotebookK8sClient
 from renku_data_services.notebooks.constants import AMALTHEA_SESSION_GVK, JUPYTER_SESSION_GVK
 from renku_data_services.notebooks.data_sources import DataSourceRepository
 from renku_data_services.notebooks.image_check import ImageCheckRepository
@@ -91,23 +91,14 @@ from renku_data_services.secrets.db import LowLevelUserSecretsRepo, UserSecretsR
 from renku_data_services.session.constants import BUILD_RUN_GVK, TASK_RUN_GVK
 from renku_data_services.session.db import SessionRepository
 from renku_data_services.session.k8s_client import ShipwrightClient
-from renku_data_services.storage.db import ProjectStorageRepository
-from renku_data_services.storage.project_storage_k8s import ProjectStorageK8s
+from renku_data_services.ssh_proxy.core import SSHSessionAuthorize
+from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.storage.rclone import RCloneValidator
 from renku_data_services.users import models as user_preferences_models
 from renku_data_services.users.db import SSHKeyRepository, UserPreferencesRepository
 from renku_data_services.users.db import UserRepo as KcUserRepo
 from renku_data_services.users.dummy_kc_api import DummyKeycloakAPI
 from renku_data_services.users.kc_api import IKeycloakAPI
-
-
-class TestProjectStorageK8s(ProjectStorageK8s):
-    def __init__(self, k8s_client: NotebookK8sClient) -> None:
-        super().__init__(k8s_client)
-
-    async def extend_volume(self, project_id: ULID, new_size: ByteSize) -> K8sPersistentVolumeClaim:
-        """Extends the size of an existing volume."""
-        return None
 
 
 @dataclass
@@ -198,13 +189,13 @@ class TestDependencyManager(DependencyManager):
 
         default_kubeconfig = KubeConfigEnv()
         print(default_kubeconfig._kubeconfig)
-        cluster_repo = ClusterRepository(session_maker=config.db.async_session_maker)
+        cluster_config_finder = ClusterConfigFinder(config.db.async_session_maker)
         k8s_db_cache = K8sDbCache(config.db.async_session_maker)
         client = K8sClusterClientsPool(
             lambda: get_clusters(
                 kube_conf_root_dir=config.k8s_config_root,
                 default_kubeconfig=default_kubeconfig,
-                cluster_repo=cluster_repo,
+                cluster_repo=cluster_config_finder,
                 cache=k8s_db_cache,
                 kinds_to_cache=[AMALTHEA_SESSION_GVK, JUPYTER_SESSION_GVK, BUILD_RUN_GVK, TASK_RUN_GVK],
             ),
@@ -212,6 +203,9 @@ class TestDependencyManager(DependencyManager):
 
         job_client = DepositUploadJobClient(client)
         secret_client = K8sSecretClient(client)
+
+        remote_ssh_setup = RemoteClusterSshSetup(client)
+        cluster_repo = ClusterRepository(session_maker=config.db.async_session_maker, remote_ssh_setup=remote_ssh_setup)
 
         shipwright_client = None
         gitrepositoriesrepository_class = GitRepositoriesRepository
@@ -222,7 +216,7 @@ class TestDependencyManager(DependencyManager):
                     lambda: get_clusters(
                         kube_conf_root_dir=config.k8s_config_root,
                         default_kubeconfig=default_kubeconfig,
-                        cluster_repo=cluster_repo,
+                        cluster_repo=cluster_config_finder,
                         cache=k8s_db_cache,
                         kinds_to_cache=[AMALTHEA_SESSION_GVK, JUPYTER_SESSION_GVK, BUILD_RUN_GVK, TASK_RUN_GVK],
                     ),
@@ -267,11 +261,22 @@ class TestDependencyManager(DependencyManager):
             metrics=metrics_mock,
             authz=authz,
         )
+        storage_flavor_repo = StorageFlavorRepository()
+        storage_quota_repo = StorageQuotaRepository(
+            storage_flavor_repo=storage_flavor_repo,
+            authz=authz,
+        )
+        project_storage_v2_repo = ProjectStorageV2Repository(
+            session_maker=config.db.async_session_maker,
+            storage_quota_repo=storage_quota_repo,
+            authz=authz,
+        )
         project_repo = ProjectRepository(
             session_maker=config.db.async_session_maker,
             authz=authz,
             group_repo=group_repo,
             search_updates_repo=search_updates_repo,
+            project_storage_v2_repo=project_storage_v2_repo,
         )
         member_repo = MemberRepository(
             session_maker=config.db.async_session_maker,
@@ -290,6 +295,7 @@ class TestDependencyManager(DependencyManager):
             authz=authz,
             resource_requests_repo=resource_requests_repo,
             member_repo=member_repo,
+            cluster_repository=cluster_repo,
         )
         resource_flavor_repo = ResourceFlavorRepository(
             session_maker=config.db.async_session_maker, quotas_repo=quota_repo
@@ -332,6 +338,7 @@ class TestDependencyManager(DependencyManager):
             user_preferences_config=config.user_preferences,
         )
         ssh_key_repo = SSHKeyRepository(session_maker=config.db.async_session_maker)
+        ssh_authorize = SSHSessionAuthorize(ssh_key_repo, client, cluster_repo)
         low_level_user_secrets_repo = LowLevelUserSecretsRepo(
             session_maker=config.db.async_session_maker,
         )
@@ -364,13 +371,6 @@ class TestDependencyManager(DependencyManager):
             user_repo=kc_user_repo,
             secret_service_public_key=config.secrets.public_key,
             authz=authz,
-        )
-        project_storage_repo = ProjectStorageRepository(
-            session_maker=config.db.async_session_maker,
-            authz=authz,
-            project_repo=project_repo,
-            group_repo=group_repo,
-            project_storage_config=config.project_storage_config,
         )
         search_reprovisioning = SearchReprovision(
             search_updates_repo=search_updates_repo,
@@ -410,7 +410,6 @@ class TestDependencyManager(DependencyManager):
             builds_config=config.builds,
             git_repositories_repo=git_repositories_repo,
         )
-        project_storage_k8s = TestProjectStorageK8s(config.nb_config.k8s_v2_client)
 
         apps_k8s_client: RenkuAppsK8sClient | None = None
         apps_repo: RenkuAppsRepository | None = None
@@ -459,6 +458,7 @@ class TestDependencyManager(DependencyManager):
             session_repo=session_repo,
             user_preferences_repo=user_preferences_repo,
             ssh_key_repo=ssh_key_repo,
+            ssh_authorize=ssh_authorize,
             kc_user_repo=kc_user_repo,
             user_secrets_repo=user_secrets_repo,
             connected_services_repo=connected_services_repo,
@@ -467,6 +467,7 @@ class TestDependencyManager(DependencyManager):
             data_connector_repo=data_connector_repo,
             data_connector_secret_repo=data_connector_secret_repo,
             cluster_repo=cluster_repo,
+            remote_cluster_setup=remote_ssh_setup,
             data_source_repo=data_source_repo,
             image_check_repo=image_check_repo,
             metrics_repo=metrics_repo,
@@ -491,8 +492,9 @@ class TestDependencyManager(DependencyManager):
             secret_client=secret_client,
             internal_token_mint=internal_token_mint,
             internal_scope_verifier=internal_scope_verifier,
-            project_storage_k8s=project_storage_k8s,
-            project_storage_repo=project_storage_repo,
+            storage_flavor_repo=storage_flavor_repo,
+            storage_quota_repo=storage_quota_repo,
+            project_storage_v2_repo=project_storage_v2_repo,
         )
 
     def __post_init__(self) -> None:

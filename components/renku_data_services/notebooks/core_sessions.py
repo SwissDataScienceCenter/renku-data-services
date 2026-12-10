@@ -40,6 +40,7 @@ from renku_data_services.crc.models import (
     ResourceClass,
     ResourcePool,
     SessionProtocol,
+    SshSettings,
 )
 from renku_data_services.data_connectors.db import (
     DataConnectorRepository,
@@ -54,6 +55,7 @@ from renku_data_services.notebooks.api.amalthea_patches.init_containers import u
 from renku_data_services.notebooks.api.classes.image import Image
 from renku_data_services.notebooks.api.classes.repository import GitProvider, Repository
 from renku_data_services.notebooks.config import GitProviderHelperProto, NotebooksConfig
+from renku_data_services.notebooks.constants import REMOTE_SSH_SESSION_SECRET_NAME
 from renku_data_services.notebooks.cr_amalthea_session import PersistentVolumeClaim
 from renku_data_services.notebooks.crs import (
     AmaltheaMetadata,
@@ -77,6 +79,7 @@ from renku_data_services.notebooks.crs import (
     Limits,
     LimitsStr,
     Metadata,
+    Proxy,
     ReadinessProbe,
     ReconcileStrategy,
     Requests,
@@ -126,8 +129,7 @@ from renku_data_services.resource_usage.db import ResourceRequestsRepo
 from renku_data_services.session.config import BuildsConfig
 from renku_data_services.session.db import SessionRepository
 from renku_data_services.session.models import BuildParameters, Environment, FrontendVariant, SessionLauncher
-from renku_data_services.storage.db import ProjectStorageRepository
-from renku_data_services.storage.project_storage_k8s import ProjectStorageK8s
+from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.users.db import UserRepo
 from renku_data_services.utils.core import get_effective_quota
 
@@ -191,45 +193,54 @@ async def get_extra_containers(
     return SessionExtraResources(containers=conts)
 
 
-async def get_project_storage(
+async def get_project_storage_v2(
+    nb_config: NotebooksConfig,
     user: APIUser,
-    project_storage_k8s: ProjectStorageK8s,
-    project_storage_repo: ProjectStorageRepository,
+    project_storage_v2_repo: ProjectStorageV2Repository,
     project_id: ULID,
     storage_mount: PurePosixPath,
-    cluster: ClusterConnection,
+    session_cluster: ClusterConnection,
     authz: Authz,
 ) -> SessionExtraResources:
-    """If applicable, fetch the project storage and return it as SessionExtras."""
-    project_storage = await project_storage_repo.get_storage_to(user, project_id)
-    if not project_storage:
-        logger.debug(f"Project {project_id} has no project storage.")
-        return SessionExtraResources()
-
-    pvc = await project_storage_k8s.get_or_create_volume(project_storage, cluster)
-
-    logger.debug(f"Configuring project storage for {project_id}: {project_storage}")
-    mount_path = project_storage.mount_path
-    if not mount_path.is_absolute():
-        mount_path = storage_mount / mount_path
-
-    mount_name = f"ps-{project_id}-0".lower()
-    can_write = await authz.has_permission(user, ResourceType.project, project_id, Scope.WRITE)
-    return SessionExtraResources(
-        volume_mounts=[
-            ExtraVolumeMount(
-                mountPath=mount_path.as_posix(),
-                name=mount_name,
-                readOnly=not can_write,
+    """Return SessionExtras corresponding to the project storage v2 if it exists."""
+    try:
+        storage = await project_storage_v2_repo.handle_project_storage_for_session(
+            k8s_client=nb_config.k8s_v2_client,
+            user=user,
+            project_id=project_id,
+            expected_cluster_id=session_cluster.id,
+        )
+        if storage is None:
+            return SessionExtraResources()
+        if not storage.k8s_pvc_name:
+            raise errors.ProgrammingError(
+                message=f"Project storage with ID '{str(storage.id)}' does not have a backing PVC."
             )
-        ],
-        volumes=[
-            ExtraVolume(
-                name=mount_name,
-                persistentVolumeClaim=PersistentVolumeClaim(claimName=pvc.name),
-            )
-        ],
-    )
+        logger.debug(f"Configuring project storage for {project_id}: {storage}")
+        mount_path = storage.mount_path
+        if not mount_path.is_absolute():
+            mount_path = storage_mount / mount_path
+
+        volume_name = "project-storage"
+        can_write = await authz.has_permission(user, ResourceType.project, project_id, Scope.WRITE)
+        return SessionExtraResources(
+            volume_mounts=[
+                ExtraVolumeMount(
+                    mountPath=mount_path.as_posix(),
+                    name=volume_name,
+                    readOnly=not can_write,
+                )
+            ],
+            volumes=[
+                ExtraVolume(
+                    name=volume_name,
+                    persistentVolumeClaim=PersistentVolumeClaim(claimName=storage.k8s_pvc_name),
+                )
+            ],
+        )
+    except Exception as err:
+        logger.error(f"Could not handle project storage for project '{project_id}': {err}")
+    return SessionExtraResources()
 
 
 async def get_auth_secret_authenticated(
@@ -636,7 +647,7 @@ def _get_non_interactive_culling(
     # currently hard code max job runtime (=max_age) and maximum time a
     # finished job stays around for logs (hibernation_threshold)
     hibernation_threshold: timedelta = timedelta(hours=24)
-    max_age: timedelta = timedelta(hours=8)  ## TODO this will be a new field on resource pool
+    max_age: timedelta = timedelta(hours=24)  ## TODO this will be a new field on resource pool
 
     return Culling(
         maxAge=max_age,
@@ -933,7 +944,9 @@ async def get_mount_work_dir(
     return storage_mount, work_dir
 
 
-def ssh_proxy_session_extras(ssh_config: SshProxyConfig, storage_mount: PurePosixPath) -> SessionExtraResources:
+def ssh_proxy_session_extras(
+    ssh_config: SshProxyConfig, storage_mount: PurePosixPath, ssh_settings: SshSettings | None
+) -> SessionExtraResources:
     """Volumes and mounts delivering the proxy-to-session keys to a session.
 
     Only ssh frontends are reached by the proxy; every other session must not get the keys.
@@ -954,41 +967,61 @@ def ssh_proxy_session_extras(ssh_config: SshProxyConfig, storage_mount: PurePosi
             "(specifically its private portion) has not been set by the Renku administrator."
         )
 
-    ssh_dir = (storage_mount / ".ssh").as_posix()
+    # Only the source of the two keys differs between the local cluster and remote clusters
+    if ssh_settings is None:
+        logger.info("SSH Settings is NONE, using defaults for local cluster")
+        host_key = (ssh_config.session_host_key_secret_name, ssh_config.session_host_key_secret_key)
+        auth_key = (ssh_config.proxy_auth_key_secret_name, ssh_config.proxy_auth_key_secret_key)
+    else:
+        logger.info(f"SSH Settings: {ssh_settings}")
+        secret_name = REMOTE_SSH_SESSION_SECRET_NAME
+        host_key = (secret_name, "ssh_host_ed25519_key")
+        auth_key = (secret_name, "authorized_keys")
+
+    ssh_dir = storage_mount / ".ssh"
+    # (volume name, secret name, key in the secret, file name in the session's .ssh directory)
+    files = [
+        ("ssh-session-host-key", *host_key, "dropbear_ed25519_host_key"),
+        ("ssh-proxy-session-auth-key", *auth_key, "proxy_auth_key.pub"),
+    ]
     return SessionExtraResources(
         volumes=[
             ExtraVolume(
-                name="ssh-session-host-key",
-                secret=SecretAsVolume(
-                    secretName=ssh_config.session_host_key_secret_name,
-                    items=[
-                        SecretAsVolumeItem(key=ssh_config.session_host_key_secret_key, path="dropbear_ed25519_host_key")
-                    ],
-                ),
-            ),
-            ExtraVolume(
-                name="ssh-proxy-session-auth-key",
-                secret=SecretAsVolume(
-                    secretName=ssh_config.proxy_auth_key_secret_name,
-                    items=[SecretAsVolumeItem(key=ssh_config.proxy_auth_key_secret_key, path="proxy_auth_key.pub")],
-                ),
-            ),
+                name=volume_name,
+                secret=SecretAsVolume(secretName=secret_name, items=[SecretAsVolumeItem(key=key, path=file_name)]),
+            )
+            for volume_name, secret_name, key, file_name in files
         ],
         volume_mounts=[
             ExtraVolumeMount(
-                name="ssh-session-host-key",
-                mountPath=f"{ssh_dir}/dropbear_ed25519_host_key",
-                subPath="dropbear_ed25519_host_key",
+                name=volume_name,
+                mountPath=(ssh_dir / file_name).as_posix(),
+                subPath=file_name,
                 readOnly=True,
-            ),
-            ExtraVolumeMount(
-                name="ssh-proxy-session-auth-key",
-                mountPath=f"{ssh_dir}/proxy_auth_key.pub",
-                subPath="proxy_auth_key.pub",
-                readOnly=True,
-            ),
+            )
+            for volume_name, _, _, file_name in files
         ],
     )
+
+
+async def fully_determine_resource_pool(
+    rp_repo: ResourcePoolRepository, user: APIUser, resource_class_id: int | None
+) -> tuple[ResourcePool, ResourceClass]:
+    """Load the resource class and pool, falling back to the default pool if no resource_class_id is given.."""
+
+    if resource_class_id is None:
+        resource_pool = await rp_repo.get_default_resource_pool()
+        resource_class = resource_pool.get_default_resource_class()
+        if not resource_class and len(resource_pool.classes) > 0:
+            resource_class = resource_pool.classes[0]
+        if not resource_class or not resource_class.id:
+            raise errors.ProgrammingError(message="Cannot find any resource classes in the default pool.")
+    else:
+        resource_pool = await rp_repo.get_resource_pool_from_class(user, resource_class_id)
+        resource_class = resource_pool.get_resource_class(resource_class_id)
+        if not resource_class or not resource_class.id:
+            raise errors.MissingResourceError(message=f"The resource class with ID {resource_class_id} does not exist.")
+    return resource_pool, resource_class
 
 
 def session_has_http_frontend(build_parameters: BuildParameters | None) -> bool:
@@ -1012,7 +1045,7 @@ async def start_session(
     data_connector_secret_repo: DataConnectorSecretRepository,
     project_repo: ProjectRepository,
     project_session_secret_repo: ProjectSessionSecretRepository,
-    project_storage_repo: ProjectStorageRepository,
+    project_storage_v2_repo: ProjectStorageV2Repository,
     rp_repo: ResourcePoolRepository,
     session_repo: SessionRepository,
     user_repo: UserRepo,
@@ -1066,20 +1099,11 @@ async def start_session(
             )
 
     # Fully determine the resource pool and resource class
-    if resource_class_id is None:
-        resource_pool = await rp_repo.get_default_resource_pool()
-        resource_class = resource_pool.get_default_resource_class()
-        if not resource_class and len(resource_pool.classes) > 0:
-            resource_class = resource_pool.classes[0]
-        if not resource_class or not resource_class.id:
-            raise errors.ProgrammingError(message="Cannot find any resource classes in the default pool.")
-    else:
-        resource_pool = await rp_repo.get_resource_pool_from_class(user, resource_class_id)
-        resource_class = resource_pool.get_resource_class(resource_class_id)
-        if not resource_class or not resource_class.id:
-            raise errors.MissingResourceError(message=f"The resource class with ID {resource_class_id} does not exist.")
-    await nb_config.crc_validator.validate_class_storage(user, resource_class.id, launch_request.disk_storage)
-    disk_storage = launch_request.disk_storage or resource_class.default_storage
+    resource_pool, resource_class = await fully_determine_resource_pool(rp_repo, user, resource_class_id)
+
+    # Determine disk storage: the disk storage can be overwritten at the user's request
+    disk_storage = launch_request.disk_storage or launcher.disk_storage or resource_class.default_storage
+    await nb_config.crc_validator.validate_class_storage(user, resource_class.id, disk_storage)
 
     # NOTE: Refuse to start if the user is over quota and the resource class enforces it
     if user.id and resource_pool.id and resource_class.quota_enforced:
@@ -1102,6 +1126,9 @@ async def start_session(
     git_providers = await git_provider_helper.get_providers(user=user)
     repositories = repositories_from_project(project, git_providers)
 
+    # Cluster settings (ingress, storage class, etc)
+    cluster_settings = await _get_cluster_settings(nb_config, cluster_repo, cluster)
+
     # User secrets
     session_extras = SessionExtraResources()
     session_extras = session_extras.concat(
@@ -1111,12 +1138,15 @@ async def start_session(
             secrets_mount_directory=secrets_mount_directory.as_posix(),
             k8s_secret_name=f"{server_name}-secrets",
             session_secrets=session_secrets,
+            uid=environment.uid,
+            gid=environment.gid,
         )
     )
 
     # Proxy-to-session (hop 2) keys, created once by the Helm keygen job
     if not session_has_http_frontend(launcher.environment.build_parameters):
-        session_extras = session_extras.concat(ssh_proxy_session_extras(ssh_proxy_config, storage_mount))
+        ssh_settings = resource_pool.cluster.ssh_settings if resource_pool.cluster else cluster_settings.ssh_settings
+        session_extras = session_extras.concat(ssh_proxy_session_extras(ssh_proxy_config, storage_mount, ssh_settings))
 
     # Data connectors
     session_extras = session_extras.concat(
@@ -1152,21 +1182,19 @@ async def start_session(
         await get_extra_containers(nb_config, server_name, user, repositories, git_providers, internal_token_mint)
     )
 
-    # project storage
-    project_storage_k8s = ProjectStorageK8s(nb_config.k8s_v2_client)
-    session_extras = session_extras.concat(
-        await get_project_storage(
-            user, project_storage_k8s, project_storage_repo, project.id, storage_mount, cluster, authz
+    # Handle project storage
+    if session_location == SessionLocation.local:
+        session_extras = session_extras.concat(
+            await get_project_storage_v2(
+                nb_config=nb_config,
+                user=user,
+                project_storage_v2_repo=project_storage_v2_repo,
+                project_id=project.id,
+                storage_mount=storage_mount,
+                session_cluster=cluster,
+                authz=authz,
+            )
         )
-    )
-
-    # Cluster settings (ingress, storage class, etc)
-    cluster_settings: ClusterSettings
-    try:
-        cluster_settings = await cluster_repo.select(cluster.id)
-    except errors.MissingResourceError:
-        # Fallback to global, main cluster parameters
-        cluster_settings = nb_config.local_cluster_settings()
 
     ingress_config = SessionIngress(server_name=server_name, cluster_settings=cluster_settings)
 
@@ -1342,6 +1370,7 @@ async def start_session(
             extraVolumes=session_extras.volumes,
             culling=get_culling(user, resource_pool, nb_config, session_type),
             authentication=authentication,
+            proxy=_get_session_proxy(cluster_settings),
             dataSources=session_extras.data_sources,
             tolerations=tolerations_from_resource_class(resource_class, nb_config.sessions.tolerations_model),
             affinity=node_affinity_from_resource_class(resource_class, nb_config.sessions.affinity_model),
@@ -1388,6 +1417,43 @@ async def start_session(
     return session, True
 
 
+async def _patch_session_deadline(
+    *,
+    nb_config: NotebooksConfig,
+    session_id: str,
+    session: AmaltheaSessionV1Alpha1,
+    user: AuthenticatedAPIUser | AnonymousAPIUser,
+    owner_id: str | None,
+    last_interaction: datetime | apispec.CurrentTime | None,
+) -> AmaltheaSessionV1Alpha1:
+    """Write only the culling deadline, skipping the re-render `patch_session` does for other edits."""
+    patch = AmaltheaSessionV1Alpha1Patch(
+        spec=AmaltheaSessionV1Alpha1SpecPatch(
+            culling=get_culling_patch(
+                user, None, nb_config, last_interaction, SessionType.from_amalthea(session.spec.sessionType)
+            )
+        )
+    )
+    return await nb_config.k8s_v2_client.patch_session(session_id, owner_id, patch.to_rfc7386())
+
+
+async def refresh_session_deadline(
+    *, nb_config: NotebooksConfig, session_id: str, user: AuthenticatedAPIUser | AnonymousAPIUser
+) -> AmaltheaSessionV1Alpha1:
+    """Refresh an SSH session's hibernation deadline for a service caller."""
+    session = await nb_config.k8s_v2_client.get_session(session_id, None)
+    if session is None or not session.likely_ssh():
+        raise errors.MissingResourceError(message=f"The session with ID {session_id} does not exist")
+    return await _patch_session_deadline(
+        nb_config=nb_config,
+        session_id=session_id,
+        session=session,
+        user=user,
+        owner_id=None,
+        last_interaction=apispec.CurrentTime.now,
+    )
+
+
 async def patch_session(
     request: Request,
     body: apispec.SessionPatchRequest,
@@ -1396,6 +1462,7 @@ async def patch_session(
     internal_gitlab_user: APIUser,
     nb_config: NotebooksConfig,
     git_provider_helper: GitProviderHelperProto,
+    cluster_repo: ClusterRepository,
     data_connector_secret_repo: DataConnectorSecretRepository,
     project_repo: ProjectRepository,
     project_session_secret_repo: ProjectSessionSecretRepository,
@@ -1408,7 +1475,7 @@ async def patch_session(
     internal_token_mint: RenkuSelfTokenMint,
     resource_usage_service: ResourceUsageService,
     resource_requests_repo: ResourceRequestsRepo,
-    project_storage_repo: ProjectStorageRepository,
+    project_storage_v2_repo: ProjectStorageV2Repository,
     authz: Authz,
     ssh_proxy_config: SshProxyConfig,
 ) -> AmaltheaSessionV1Alpha1:
@@ -1416,11 +1483,24 @@ async def patch_session(
     session = await nb_config.k8s_v2_client.get_session(session_id, user.id)
     if session is None:
         raise errors.MissingResourceError(message=f"The session with ID {session_id} does not exist")
+    if set(body.model_dump(exclude_none=True)) == {"lastInteraction"}:
+        # A keepalive ping needs no re-render: write only the culling timestamp.
+        return await _patch_session_deadline(
+            nb_config=nb_config,
+            session_id=session_id,
+            session=session,
+            user=user,
+            owner_id=user.id,
+            last_interaction=body.lastInteraction,
+        )
     cluster = await nb_config.k8s_v2_client.cluster_by_class_id(session.resource_class_id(), user)
 
     patch = AmaltheaSessionV1Alpha1Patch(spec=AmaltheaSessionV1Alpha1SpecPatch())
     is_getting_hibernated: bool = False
     is_being_resumed: bool = False
+    session_location = (
+        SessionLocation.remote if session.spec.location == SessionLocation.remote else SessionLocation.local
+    )
     session_type = SessionType.from_amalthea(session.spec.sessionType)
 
     # Hibernation
@@ -1568,12 +1648,27 @@ async def patch_session(
             secrets_mount_directory=secrets_mount_directory.as_posix(),
             k8s_secret_name=f"{server_name}-secrets",
             session_secrets=session_secrets,
+            uid=environment.uid,
+            gid=environment.gid,
         )
     )
 
     # Proxy-to-session (hop 2) keys, created once by the Helm keygen job
     if session.likely_ssh():
-        session_extras = session_extras.concat(ssh_proxy_session_extras(ssh_proxy_config, storage_mount))
+        resource_class_id = body.resource_class_id or launcher.resource_class_id
+        resource_pool, _ = await fully_determine_resource_pool(rp_repo, user, resource_class_id)
+
+        # Cluster settings (ingress, storage class, etc)
+        cluster_settings: ClusterSettings
+        try:
+            cluster_settings = await cluster_repo.select(cluster.id)
+        except errors.MissingResourceError:
+            # Fallback to global, main cluster parameters
+            cluster_settings = nb_config.local_cluster_settings()
+
+        session_extras = session_extras.concat(
+            ssh_proxy_session_extras(ssh_proxy_config, storage_mount, cluster_settings.ssh_settings)
+        )
 
     # Data connectors: skip
     # TODO: How can we patch data connectors? Should we even patch them?
@@ -1633,24 +1728,28 @@ async def patch_session(
     if session_type.is_non_interactive:
         session_extras = session_extras.extra_container_as_sidecars()
 
-    # When resuming, we need to check for a project storage and disable it if it has been removed
+    # Handle project storage
     remove_mounts: list[str] | None = None
-    if is_being_resumed:
-        storage_db = await project_storage_repo.get_storage_to(user, project.id)
-        if storage_db is None:
-            logger.debug(f"Removing project storage mounts on project {project.id}")
-            remove_mounts = [f"ps-{project.id}-0".lower()]
+    if session_location == SessionLocation.local and is_being_resumed:
+        storage_extras = await get_project_storage_v2(
+            nb_config=nb_config,
+            user=user,
+            project_storage_v2_repo=project_storage_v2_repo,
+            project_id=project.id,
+            storage_mount=storage_mount,
+            session_cluster=cluster,
+            authz=authz,
+        )
+        # Remove the "project-storage" volume and mount if needed
+        if not storage_extras.volumes:
+            logger.debug(f"Removing project storage volume on project {str(project.id)}.")
+            remove_mounts = ["project-storage"]
         else:
-            # but if a project storage has been added, we need to add it to the resumed session
-            logger.debug(f"Adding storage to resumed session for project {project.id}")
-            project_storage_k8s = ProjectStorageK8s(nb_config.k8s_v2_client)
-            session_extras = session_extras.concat(
-                await get_project_storage(
-                    user, project_storage_k8s, project_storage_repo, project.id, storage_mount, cluster, authz
-                )
-            )
+            session_extras = session_extras.concat(storage_extras)
 
     # Construct session patch
+    cluster_settings = await _get_cluster_settings(nb_config, cluster_repo, cluster)
+    patch.spec.proxy = _get_session_proxy(cluster_settings) or RESET
     patch.spec.extraContainers = _make_patch_spec_list(
         existing=session.spec.extraContainers or [], updated=session_extras.containers
     )
@@ -1677,6 +1776,32 @@ async def patch_session(
         return session
 
     return await nb_config.k8s_v2_client.patch_session(session_id, user.id, patch_serialized)
+
+
+async def _get_cluster_settings(
+    nb_config: NotebooksConfig, cluster_repo: ClusterRepository, cluster: ClusterConnection
+) -> ClusterSettings:
+    """Return the settings of the cluster, falling back to the local cluster settings."""
+    try:
+        return await cluster_repo.select(cluster.id)
+    except errors.MissingResourceError:
+        # Fallback to global, main cluster parameters
+        return nb_config.local_cluster_settings()
+
+
+def _get_session_proxy(cluster_settings: ClusterSettings) -> Proxy | None:
+    """Return the outgoing HTTP proxy for sessions on the cluster, if one is configured.
+
+    All fields are always set so that a merge patch overwrites every value from a previous configuration.
+    """
+    proxy_config = cluster_settings.session_http_proxy
+    if proxy_config is None:
+        return None
+    return Proxy(
+        httpProxy=proxy_config.http_proxy,
+        httpsProxy=proxy_config.https_proxy,
+        noProxy=proxy_config.no_proxy,
+    )
 
 
 def _get_readiness_probe(session_type: SessionType, session_location: SessionLocation) -> ReadinessProbe:

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields, replace
+from datetime import datetime
 from enum import StrEnum
 from math import ceil
 from typing import Any, Final, Optional, Protocol, Self
@@ -14,9 +15,12 @@ from ulid import ULID
 from renku_data_services import errors
 from renku_data_services.authz.models import MembershipChange
 from renku_data_services.base_models import ResetType
+from renku_data_services.base_models.bytesize import ByteSize
 from renku_data_services.base_models.core import ResourceType
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER, ClusterId
 from renku_data_services.k8s.models import K8sPatch, K8sResourceQuota
+from renku_data_services.users.core import fingerprint_ssh_public_key
+from renku_data_services.utils.etag import compute_etag_from_fields, compute_etag_from_timestamp
 
 
 class ResourcesProtocol(Protocol):
@@ -360,6 +364,30 @@ class SessionProtocol(StrEnum):
 
 
 @dataclass(frozen=True, eq=True, kw_only=True)
+class SshSettingsPatch:
+    """Model for patching ssh settings of a cluster."""
+
+    target_host: str | None
+    target_port: int | None
+    username: str | None
+    public_host_key: str | None
+
+    def to_create_model(self) -> SshSettings:
+        """Create a model for creating new settings."""
+        missing = [f.name for f in fields(self) if getattr(self, f.name) is None]
+        if missing:
+            raise errors.ValidationError(message=f"Required settings for ssh are missing: {missing}")
+        else:
+            return SshSettings.create(
+                target_host=self.target_host or "",
+                target_port=self.target_port or 0,
+                username=self.username or "",
+                public_host_key=self.public_host_key or "",
+                public_auth_key_fingerprint="",
+            )
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
 class ClusterPatch:
     """K8s Cluster settings patch."""
 
@@ -375,6 +403,63 @@ class ClusterPatch:
     session_storage_class: str | None
     service_account_name: str | None
     session_ingress_use_default_cluster_tls_cert: bool | None = False
+    ssh_settings: SshSettingsPatch | None = None
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class SshSettings:
+    """Settings for SSH access to the cluster."""
+
+    target_host: str
+    target_port: int
+    username: str
+    public_host_key: str
+    """The literal public key part of the host key the remote ssh proxy identifies itself with."""
+    public_host_key_fingerprint: str
+    public_auth_key_fingerprint: str
+    """The public part of the key used to authenticate at the remote proxy."""
+
+    @classmethod
+    def create(
+        cls, target_host: str, target_port: int, username: str, public_host_key: str, public_auth_key_fingerprint: str
+    ) -> Self:
+        """Create ssh settings, deriving the fingerprint from the given public host key."""
+        fp = fingerprint_ssh_public_key(public_host_key)
+        if fp is None:
+            raise errors.ValidationError(message=f"fingerprint could not be derived from pub key: {public_host_key}")
+        return cls(
+            target_host=target_host,
+            target_port=target_port,
+            username=username,
+            public_host_key=public_host_key,
+            public_host_key_fingerprint=fp,
+            public_auth_key_fingerprint=public_auth_key_fingerprint,
+        )
+
+    def to_settings_patch(self) -> SshSettingsPatch:
+        """Convert it into a patch instance."""
+        return SshSettingsPatch(
+            target_host=self.target_host,
+            target_port=self.target_port,
+            username=self.username,
+            public_host_key=self.public_host_key,
+        )
+
+    def with_auth_key_fingerprint(self, fp: str) -> Self:
+        """Return a new instance with the ssh auth key fingerprint set."""
+        return replace(self, public_auth_key_fingerprint=fp)
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class SessionHTTPProxy:
+    """Outgoing HTTP proxy for the sessions of a cluster.
+
+    Amalthea adds it as HTTP_PROXY, HTTPS_PROXY and NO_PROXY to every container of the session pod.
+    """
+
+    http_proxy: str
+    https_proxy: str
+    no_proxy: str = ""
 
 
 @dataclass(frozen=True, eq=True, kw_only=True)
@@ -393,6 +478,9 @@ class ClusterSettings:
     session_storage_class: str | None
     service_account_name: str | None = None
     session_ingress_use_default_cluster_tls_cert: bool = False
+    ssh_settings: SshSettings | None = None
+    session_http_proxy: SessionHTTPProxy | None = None
+    """Outgoing HTTP proxy for sessions. Only set for the local cluster for now, it is not saved in the database."""
 
     def to_cluster_patch(self) -> ClusterPatch:
         """Convert to ClusterPatch."""
@@ -410,6 +498,7 @@ class ClusterSettings:
             session_storage_class=self.session_storage_class,
             service_account_name=self.service_account_name,
             session_ingress_use_default_cluster_tls_cert=self.session_ingress_use_default_cluster_tls_cert,
+            ssh_settings=self.ssh_settings.to_settings_patch() if self.ssh_settings else None,
         )
 
     def get_storage_class(self) -> str | None:
@@ -675,3 +764,151 @@ class ResourcePoolMemberIdentifier:
         if resource_type == ResourceType.project:
             return cls(member_id=str(resource_id), member_type=MemberType.PROJECT)
         return cls(member_id=str(resource_id), member_type=MemberType.USER)
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class SshKeyPair:
+    """A keypair to use wit ssh."""
+
+    public_part: str
+    private_part: str
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class UnsavedStorageFlavor:
+    """Unsaved storage flavor."""
+
+    k8s_storage_class_name: str
+    display_name: str
+    min_size_bytes: ByteSize
+    admin_documentation: str | None
+    documentation: str | None
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class StorageFlavor(UnsavedStorageFlavor):
+    """Storage flavor.
+
+    Storage flavors represent configurations for self-provisioned storage.
+    """
+
+    id: ULID
+    creation_date: datetime
+    updated_at: datetime
+
+    @property
+    def min_size(self) -> int:
+        """Minimum size (GiB)."""
+        return int(self.min_size_bytes.to_gibi())
+
+    @property
+    def etag(self) -> str:
+        """Entity tag value for this storage class instance."""
+        return compute_etag_from_timestamp(self.updated_at)
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class StorageFlavorPatch:
+    """Model for changes requested on a storage flavor."""
+
+    display_name: str | None
+    min_size_bytes: ByteSize | None
+    admin_documentation: str | None
+    documentation: str | None
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class UnsavedStorageQuota:
+    """Unsaved storage quota."""
+
+    resource_pool_id: int
+    storage_flavor_id: ULID
+    total_size_bytes: ByteSize
+    max_size_bytes: ByteSize
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class StorageQuota(UnsavedStorageQuota):
+    """Storage quota.
+
+    Storage quota represents allocated resources for self-provisioned storage.
+    """
+
+    id: ULID
+    storage_flavor: StorageFlavor
+    creation_date: datetime
+    updated_at: datetime
+
+    @property
+    def storage_flavor_display_name(self) -> str:
+        """Display name of the used storage flavor.
+
+        Note: this method allows converting `self` to an instance of apispec.StorageQuota.
+        """
+        return self.storage_flavor.display_name
+
+    @property
+    def storage_flavor_min_size(self) -> int:
+        """Minimum size from the used storage flavor.
+
+        Note: this method allows converting `self` to an instance of apispec.StorageQuota.
+        """
+        return self.storage_flavor.min_size
+
+    @property
+    def storage_flavor_documentation(self) -> str | None:
+        """Minimum size from the used storage flavor.
+
+        Note: this method allows converting `self` to an instance of apispec.StorageQuota.
+        """
+        return self.storage_flavor.documentation
+
+    @property
+    def total_size(self) -> int:
+        """Total size (GiB) of the quota."""
+        return int(self.total_size_bytes.to_gibi())
+
+    @property
+    def max_size(self) -> int:
+        """Maximum size (GiB) per storage in the quota."""
+        return int(self.max_size_bytes.to_gibi())
+
+    @property
+    def etag(self) -> str:
+        """Entity tag value for this storage class instance."""
+        return compute_etag_from_fields(self.updated_at, self.storage_flavor.etag)
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class StorageQuotaPatch:
+    """Model for changes requested on a storage quota."""
+
+    total_size_bytes: ByteSize | None
+    max_size_bytes: ByteSize | None
+
+
+@dataclass(frozen=True, eq=True, kw_only=True)
+class StorageQuotaResources:
+    """Model for reporting resource consumption of a storage quota."""
+
+    id: ULID
+    """The ID of the storage quota."""
+
+    allocated_size_bytes: ByteSize
+    requested_size_bytes: ByteSize
+    free_size_bytes: ByteSize
+
+    @property
+    def allocated_size(self) -> int:
+        """Allocated size (GiB) of the quota."""
+        return int(self.allocated_size_bytes.to_gibi())
+
+    @property
+    def requested_size(self) -> int:
+        """Requested size (GiB) of the quota."""
+        return int(self.requested_size_bytes.to_gibi())
+
+    @property
+    def free_size(self) -> int:
+        """Free size (GiB) of the quota."""
+        return int(self.free_size_bytes.to_gibi())

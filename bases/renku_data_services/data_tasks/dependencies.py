@@ -7,7 +7,15 @@ from renku_data_services.authz.authz import Authz
 from renku_data_services.capacity_reservation.db import CapacityReservationRepository, OccurrenceRepository
 from renku_data_services.capacity_reservation.k8s_client import CapacityReservationK8sClient
 from renku_data_services.capacity_reservation.tasks import CapacityReservationTasks
-from renku_data_services.crc.db import ClusterRepository, QuotaRepository, ResourcePoolQueryRepository
+from renku_data_services.crc.db import (
+    ClusterConfigFinder,
+    ClusterRepository,
+    QuotaRepository,
+    ResourcePoolQueryRepository,
+    StorageFlavorRepository,
+    StorageQuotaRepository,
+)
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.data_tasks.config import Config
 from renku_data_services.k8s.clients import (
     DummyPriorityClassClient,
@@ -36,6 +44,8 @@ from renku_data_services.resource_usage.db import ResourceRequestsRepo
 from renku_data_services.search.db import SearchUpdatesRepo
 from renku_data_services.session.db import SessionRepository
 from renku_data_services.session.tasks import SessionTasks
+from renku_data_services.storage.db import ProjectStorageV2Repository
+from renku_data_services.storage.storage_sync import ProjectStorageK8sClient, ProjectStorageSyncHanlder
 from renku_data_services.users.db import UserRepo, UsersSync
 from renku_data_services.users.dummy_kc_api import DummyKeycloakAPI
 from renku_data_services.users.kc_api import IKeycloakAPI, KeycloakAPI
@@ -66,6 +76,7 @@ class DependencyManager:
     persisted_logs_collector: PersistedLogsCollector
     quota_repo: QuotaRepository
     resource_pool_query_repo: ResourcePoolQueryRepository
+    project_storage_sync_hanlder: ProjectStorageSyncHanlder
 
     @classmethod
     def from_env(cls, cfg: Config | None = None) -> "DependencyManager":
@@ -81,12 +92,7 @@ class DependencyManager:
             group_authz=authz,
             search_updates_repo=search_updates_repo,
         )
-        project_repo = ProjectRepository(
-            session_maker=cfg.db.async_session_maker,
-            group_repo=group_repo,
-            search_updates_repo=search_updates_repo,
-            authz=authz,
-        )
+
         user_repo = UserRepo(
             session_maker=cfg.db.async_session_maker,
             group_repo=group_repo,
@@ -107,18 +113,20 @@ class DependencyManager:
             authz=authz,
         )
         session_tasks = SessionTasks(session_environment_repo=session_environment_repo)
-        cluster_repo = ClusterRepository(session_maker=cfg.db.async_session_maker)
         k8s_db_cache = K8sDbCache(cfg.db.async_session_maker)
         default_kubeconfig = KubeConfigEnv()
+        cluster_config_finder = ClusterConfigFinder(session_maker=cfg.db.async_session_maker)
         k8s_client = K8sClusterClientsPool(
             lambda: get_clusters(
                 kube_conf_root_dir=cfg.k8s_config_root,
                 default_kubeconfig=default_kubeconfig,
-                cluster_repo=cluster_repo,
+                cluster_repo=cluster_config_finder,
                 cache=k8s_db_cache,
                 kinds_to_cache=[AMALTHEA_SESSION_GVK],
             )
         )
+        remote_ssh_setup = RemoteClusterSshSetup(k8s_client)
+        cluster_repo = ClusterRepository(session_maker=cfg.db.async_session_maker, remote_ssh_setup=remote_ssh_setup)
         cr_k8s_client = CapacityReservationK8sClient(client=k8s_client, cluster_repo=cluster_repo)
         capacity_reservation_tasks = CapacityReservationTasks(
             occurrence_repo=OccurrenceRepository(cfg.db.async_session_maker),
@@ -175,6 +183,30 @@ class DependencyManager:
             session_maker=cfg.db.async_session_maker,
         )
 
+        storage_flavor_repo = StorageFlavorRepository()
+        storage_quota_repo = StorageQuotaRepository(
+            storage_flavor_repo=storage_flavor_repo,
+            authz=authz,
+        )
+        project_storage_v2_repo = ProjectStorageV2Repository(
+            session_maker=cfg.db.async_session_maker,
+            storage_quota_repo=storage_quota_repo,
+            authz=authz,
+        )
+        project_storage_sync_hanlder = ProjectStorageSyncHanlder(
+            k8s_client=ProjectStorageK8sClient(client=k8s_client),
+            project_storage_v2_repo=project_storage_v2_repo,
+            session_maker=cfg.db.async_session_maker,
+        )
+
+        project_repo = ProjectRepository(
+            session_maker=cfg.db.async_session_maker,
+            group_repo=group_repo,
+            search_updates_repo=search_updates_repo,
+            project_storage_v2_repo=project_storage_v2_repo,
+            authz=authz,
+        )
+
         return cls(
             config=cfg,
             search_updates_repo=search_updates_repo,
@@ -194,4 +226,5 @@ class DependencyManager:
             persisted_logs_collector=persisted_logs_collector,
             quota_repo=quota_repo,
             resource_pool_query_repo=resource_pool_query_repo,
+            project_storage_sync_hanlder=project_storage_sync_hanlder,
         )

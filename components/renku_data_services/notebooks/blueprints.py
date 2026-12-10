@@ -11,11 +11,12 @@ from renku_data_services.app_config import logging
 from renku_data_services.app_config.config import SshProxyConfig
 from renku_data_services.authn.renku import RenkuSelfTokenMint
 from renku_data_services.authz.authz import Authz
-from renku_data_services.base_api.auth import authenticate, authenticate_2
+from renku_data_services.base_api.auth import authenticate, authenticate_2, only_admins
 from renku_data_services.base_api.blueprint import BlueprintFactoryResponse, CustomBlueprint
 from renku_data_services.base_api.misc import validate_query
 from renku_data_services.base_models import AnonymousAPIUser, APIUser, AuthenticatedAPIUser
 from renku_data_services.base_models.metrics import MetricsService
+from renku_data_services.base_models.validation import validated_json
 from renku_data_services.connected_services.models import ConnectionStatus
 from renku_data_services.connected_services.oauth_http import OAuthHttpClientFactory
 from renku_data_services.crc.db import ClusterRepository, ResourcePoolRepository
@@ -27,8 +28,10 @@ from renku_data_services.errors import errors
 from renku_data_services.notebooks import apispec
 from renku_data_services.notebooks.api.classes.image import Image
 from renku_data_services.notebooks.config import GitProviderHelperProto, NotebooksConfig
+from renku_data_services.notebooks.constants import SSH_PROXY_ROLE
 from renku_data_services.notebooks.core_sessions import (
     patch_session,
+    refresh_session_deadline,
     start_session,
     validate_session_post_request,
 )
@@ -41,7 +44,8 @@ from renku_data_services.resource_usage.core import ResourceUsageService
 from renku_data_services.resource_usage.db import ResourceRequestsRepo
 from renku_data_services.session.config import BuildsConfig
 from renku_data_services.session.db import SessionRepository
-from renku_data_services.storage.db import ProjectStorageRepository
+from renku_data_services.ssh_proxy.core import SSHSessionAuthorize
+from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.users.db import UserRepo
 
 logger = logging.getLogger(__name__)
@@ -64,7 +68,7 @@ class NotebooksNewBP(CustomBlueprint):
     image_check_repo: ImageCheckRepository
     project_repo: ProjectRepository
     project_session_secret_repo: ProjectSessionSecretRepository
-    project_storage_repo: ProjectStorageRepository
+    project_storage_v2_repo: ProjectStorageV2Repository
     rp_repo: ResourcePoolRepository
     session_repo: SessionRepository
     user_repo: UserRepo
@@ -75,6 +79,7 @@ class NotebooksNewBP(CustomBlueprint):
     resource_requests_repo: ResourceRequestsRepo
     authz: Authz
     ssh_proxy_config: SshProxyConfig
+    ssh_authorize: SSHSessionAuthorize
 
     def start(self) -> BlueprintFactoryResponse:
         """Start a session with the new operator."""
@@ -100,7 +105,7 @@ class NotebooksNewBP(CustomBlueprint):
                 data_connector_repo=self.data_connector_repo,
                 project_repo=self.project_repo,
                 project_session_secret_repo=self.project_session_secret_repo,
-                project_storage_repo=self.project_storage_repo,
+                project_storage_v2_repo=self.project_storage_v2_repo,
                 rp_repo=self.rp_repo,
                 session_repo=self.session_repo,
                 user_repo=self.user_repo,
@@ -147,8 +152,9 @@ class NotebooksNewBP(CustomBlueprint):
 
         @authenticate(self.authenticator)
         async def _handler(_: Request, user: AuthenticatedAPIUser | AnonymousAPIUser, session_id: str) -> HTTPResponse:
-            session = await self.nb_config.k8s_v2_client.get_session(session_id, user.id)
-            if session is None:
+            as_proxy = SSH_PROXY_ROLE in user.roles
+            session = await self.nb_config.k8s_v2_client.get_session(session_id, None if as_proxy else user.id)
+            if session is None or (as_proxy and not session.likely_ssh()):
                 raise errors.MissingResourceError(
                     message=f"The session with ID {session_id} does not exist.", quiet=True
                 )
@@ -179,6 +185,17 @@ class NotebooksNewBP(CustomBlueprint):
             session_id: str,
             body: apispec.SessionPatchRequest,
         ) -> HTTPResponse:
+            if SSH_PROXY_ROLE in user.roles:
+                # The role may only refresh the deadline, and only with "now": an explicit
+                # timestamp would let it backdate the session into hibernation. The exact-body
+                # comparison keeps any future SessionPatchRequest field fail-closed.
+                if (
+                    set(body.model_dump(exclude_none=True)) != {"lastInteraction"}
+                    or body.lastInteraction != apispec.CurrentTime.now
+                ):
+                    raise errors.ForbiddenError(message="The ssh-proxy role may only refresh the session deadline.")
+                new_session = await refresh_session_deadline(nb_config=self.nb_config, session_id=session_id, user=user)
+                return json(new_session.as_apispec(self.ssh_proxy_config).model_dump(exclude_none=True, mode="json"))
             new_session = await patch_session(
                 request=request,
                 body=body,
@@ -187,6 +204,7 @@ class NotebooksNewBP(CustomBlueprint):
                 internal_gitlab_user=internal_gitlab_user,
                 nb_config=self.nb_config,
                 git_provider_helper=self.git_provider_helper,
+                cluster_repo=self.cluster_repo,
                 data_connector_secret_repo=self.data_connector_secret_repo,
                 project_repo=self.project_repo,
                 project_session_secret_repo=self.project_session_secret_repo,
@@ -199,7 +217,7 @@ class NotebooksNewBP(CustomBlueprint):
                 internal_token_mint=self.internal_token_mint,
                 resource_usage_service=self.resource_usage_service,
                 resource_requests_repo=self.resource_requests_repo,
-                project_storage_repo=self.project_storage_repo,
+                project_storage_v2_repo=self.project_storage_v2_repo,
                 authz=self.authz,
                 ssh_proxy_config=self.ssh_proxy_config,
             )
@@ -276,3 +294,24 @@ class NotebooksNewBP(CustomBlueprint):
             return json(resp.model_dump(exclude_none=True, mode="json"))
 
         return "/sessions/images", ["GET"], _check_docker_image
+
+    def authorize(self) -> BlueprintFactoryResponse:
+        """Authorize a session name."""
+
+        @authenticate(self.authenticator)
+        @only_admins
+        @validate(json=apispec.SessionAuthorizeRequest)
+        async def _authorize(
+            _: Request, user: base_models.APIUser, body: apispec.SessionAuthorizeRequest, session_id: str
+        ) -> JSONResponse:
+            session_data = await self.ssh_authorize.authorize_remote_cluster_access(body.public_key, session_id)
+            result = apispec.SessionAuthorizeResponse(
+                target_host=session_data.target_host,
+                target_port=session_data.target_port,
+                target_user=session_data.target_user,
+                host_key_pub=session_data.host_key_pub,
+                auth_key_priv=session_data.auth_key_priv,
+            )
+            return validated_json(apispec.SessionAuthorizeResponse, result)
+
+        return "/sessions/<session_id>/authorize", ["POST"], _authorize

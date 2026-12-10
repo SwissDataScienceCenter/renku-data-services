@@ -7,7 +7,7 @@ import random
 import string
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Concatenate, ParamSpec, Protocol, TypeVar
+from typing import TYPE_CHECKING, Concatenate, ParamSpec, Protocol, TypeVar
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import ColumnElement, Select, delete, distinct, func, or_, select, update
@@ -38,9 +38,13 @@ from renku_data_services.session.core import (
     validate_unsaved_session_launcher,
 )
 from renku_data_services.session.db import SessionRepository
+from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.users.db import UserRepo
 from renku_data_services.users.orm import UserORM
 from renku_data_services.utils.core import with_db_transaction
+
+if TYPE_CHECKING:
+    from renku_data_services.notebooks.api.classes.k8s_client import NotebookK8sClient
 
 
 class AppsCleanupProtocol(Protocol):
@@ -59,11 +63,13 @@ class ProjectRepository:
         session_maker: Callable[..., AsyncSession],
         group_repo: GroupRepository,
         search_updates_repo: SearchUpdatesRepo,
+        project_storage_v2_repo: ProjectStorageV2Repository,
         authz: Authz,
     ) -> None:
         self.session_maker = session_maker
         self.group_repo: GroupRepository = group_repo
         self.search_updates_repo: SearchUpdatesRepo = search_updates_repo
+        self.project_storage_v2_repo = project_storage_v2_repo
         self.authz = authz
         self.apps_cleanup: AppsCleanupProtocol | None = None
 
@@ -374,9 +380,13 @@ class ProjectRepository:
                 await self.apps_cleanup.delete_apps_for_project(project_id=project_id)
             project.visibility = visibility_orm
         if patch.repositories is not None:
-            project.repositories = [
-                schemas.ProjectRepositoryORM(url=r, project_id=project.id, project=project) for r in patch.repositories
-            ]
+            existing_by_url = {repo.url: repo for repo in project.repositories}
+            requested_urls = set(patch.repositories)
+            # Remove repositories no longer listed in patch.
+            project.repositories = [repo for repo in project.repositories if repo.url in requested_urls]
+            # Add new repositories.
+            existing_urls = set(existing_by_url)
+            project.repositories.extend(schemas.ProjectRepositoryORM(url=url) for url in requested_urls - existing_urls)
             # Trigger update for ``updated_at`` column
             await session.execute(update(schemas.ProjectORM).where(schemas.ProjectORM.id == project_id).values())
         if patch.description is not None:
@@ -406,7 +416,12 @@ class ProjectRepository:
     @Authz.authz_change(AuthzOperation.delete, ResourceType.project)
     @update_search_document
     async def delete_project(
-        self, user: base_models.APIUser, project_id: ULID, *, session: AsyncSession | None = None
+        self,
+        user: base_models.APIUser,
+        project_id: ULID,
+        k8s_client: NotebookK8sClient,
+        *,
+        session: AsyncSession | None = None,
     ) -> models.DeletedProject | None:
         """Delete a project."""
         if not session:
@@ -432,6 +447,14 @@ class ProjectRepository:
             .where(ns_schemas.EntitySlugORM.data_connector_id.is_not(None))
         )
         dcs = [e for e in dcs.scalars().all() if e]
+
+        storage = await self.project_storage_v2_repo.get_project_storage_from_project_id_or_none(
+            session=session, user=user, project_id=project_id
+        )
+        if storage is not None:
+            await self.project_storage_v2_repo.delete_project_storage(
+                k8s_client=k8s_client, session=session, user=user, storage_id=storage.id
+            )
 
         await session.execute(delete(schemas.ProjectORM).where(schemas.ProjectORM.id == project_id))
 

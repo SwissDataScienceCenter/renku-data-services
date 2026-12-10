@@ -28,6 +28,7 @@ from renku_data_services.k8s.models import (
     K8sPatch,
     K8sPatches,
     K8sPersistentVolumeClaim,
+    K8sPersistentVolumeClaimV2,
     K8sSecret,
 )
 from renku_data_services.notebooks.api.classes.auth import GitlabToken, RenkuTokens
@@ -185,6 +186,10 @@ class NotebookK8sClient(SecretClient):
         """Cluster id of the main cluster."""
         return DEFAULT_K8S_CLUSTER
 
+    async def cluster_by_id(self, cluster_id: ClusterId | None) -> ClusterConnection:
+        """Return the cluster connection from the cluster ID."""
+        return await self.__client.cluster_by_id(cluster_id or self.cluster_id())
+
     async def cluster_by_class_id(self, class_id: int | None, api_user: APIUser) -> ClusterConnection:
         """Return the cluster associated with the given resource class id."""
         cluster_id = self.cluster_id()
@@ -238,7 +243,7 @@ class NotebookK8sClient(SecretClient):
             ),
         )
 
-    async def get_session(self, name: str, safe_username: str) -> AmaltheaSessionV1Alpha1 | None:
+    async def get_session(self, name: str, safe_username: str | None) -> AmaltheaSessionV1Alpha1 | None:
         """Get a specific session, None is returned if the session does not exist."""
         session = await self._get(name, self.__session_gvk, safe_username)
 
@@ -284,7 +289,9 @@ class NotebookK8sClient(SecretClient):
 
         return self.__session_type.model_validate(session.manifest)
 
-    async def patch_session(self, session_name: str, safe_username: str, patch: K8sPatches) -> AmaltheaSessionV1Alpha1:
+    async def patch_session(
+        self, session_name: str, safe_username: str | None, patch: K8sPatches
+    ) -> AmaltheaSessionV1Alpha1:
         """Patch a session."""
         session = await self._get(session_name, self.__session_gvk, safe_username)
         if session is None:
@@ -516,3 +523,25 @@ class NotebookK8sClient(SecretClient):
         """Create a persistent volume for the given project storage."""
 
         await self.__client.patch(pvc, patch)
+
+    # NOTE: fully cluster-aware methods below
+    async def get_persistent_volume_claim_v2(self, pvc: K8sObjectMeta) -> K8sPersistentVolumeClaimV2 | None:
+        """Get a persistent volume claim (v2)."""
+        obj = await self.__client.get(pvc)
+        return K8sPersistentVolumeClaimV2.from_k8s_object(obj) if obj is not None else None
+
+    async def create_persistent_volume_claim_v2(self, pvc: K8sPersistentVolumeClaimV2) -> K8sPersistentVolumeClaimV2:
+        """Create a persistent volume claim (v2)."""
+        obj = await self.__client.create(pvc, True)
+        return K8sPersistentVolumeClaimV2.from_k8s_object(obj)
+
+    async def patch_persistent_volume_claim_v2(
+        self, pvc: K8sObjectMeta, patch: K8sPatches
+    ) -> K8sPersistentVolumeClaimV2:
+        """Patch a persistent volume claim (v2)."""
+        obj = await self.__client.patch(pvc, patch)
+        return K8sPersistentVolumeClaimV2.from_k8s_object(obj)
+
+    async def delete_persistent_volume_claim_v2(self, pvc: K8sObjectMeta) -> None:
+        """Delete a persistent volume claim (v2)."""
+        await self.__client.delete(pvc)

@@ -19,6 +19,8 @@ from renku_data_services.crc.blueprints import (
     ResourcePoolMembersBP,
     ResourcePoolsBP,
     ResourcePoolUsersBP,
+    StorageFlavorsBP,
+    StorageQuotasBP,
     UserResourcePoolsBP,
 )
 from renku_data_services.data_api.dependencies import DependencyManager
@@ -37,7 +39,7 @@ from renku_data_services.search.blueprints import SearchBP
 from renku_data_services.search.reprovision import SearchReprovision
 from renku_data_services.search.solr_user_query import UsernameResolve
 from renku_data_services.session.blueprints import BuildsBP, EnvironmentsBP, SessionLaunchersBP
-from renku_data_services.storage.blueprints import ProjectStorageBP, StorageSchemaBP
+from renku_data_services.storage.blueprints import ProjectStorageV2BP, StorageSchemaBP
 from renku_data_services.users.blueprints import KCUsersBP, SSHKeysBP, UserPreferencesBP, UserSecretsBP
 
 
@@ -119,7 +121,12 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         authenticator=dm.authenticator,
         kc_user_repo=dm.kc_user_repo,
     )
-    clusters = ClustersBP(name="clusters", url_prefix=url_prefix, repo=dm.cluster_repo, authenticator=dm.authenticator)
+    clusters = ClustersBP(
+        name="clusters",
+        url_prefix=url_prefix,
+        repo=dm.cluster_repo,
+        authenticator=dm.authenticator,
+    )
     storage_schema = StorageSchemaBP(
         name="storage_schema",
         url_prefix=url_prefix,
@@ -152,7 +159,7 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         session_repo=dm.session_repo,
         session_secret_repo=dm.project_session_secret_repo,
         metrics=dm.metrics,
-        project_storage_k8s=dm.project_storage_k8s,
+        k8s_client=dm.config.nb_config.k8s_v2_client,
     )
     project_session_secrets = ProjectSessionSecretBP(
         name="project_session_secrets",
@@ -240,7 +247,7 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         oauth_client_factory=dm.oauth_http_client_factory,
         project_repo=dm.project_repo,
         project_session_secret_repo=dm.project_session_secret_repo,
-        project_storage_repo=dm.project_storage_repo,
+        project_storage_v2_repo=dm.project_storage_v2_repo,
         rp_repo=dm.rp_repo,
         session_repo=dm.session_repo,
         user_repo=dm.kc_user_repo,
@@ -251,6 +258,7 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         resource_requests_repo=dm.resource_requests_repo,
         authz=dm.authz,
         ssh_proxy_config=dm.config.ssh_proxy_config,
+        ssh_authorize=dm.ssh_authorize,
     )
     platform_config = PlatformConfigBP(
         name="platform_config",
@@ -343,12 +351,27 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
         internal_token_mint=dm.internal_token_mint,
         internal_scope_verifier=dm.internal_scope_verifier,
     )
-    project_storage = ProjectStorageBP(
-        name="project_storage",
+    storage_flavors = StorageFlavorsBP(
+        name="storage_flavors",
         url_prefix=url_prefix,
-        project_storage_k8s=dm.project_storage_k8s,
-        project_storage_repo=dm.project_storage_repo,
+        storage_flavor_repo=dm.storage_flavor_repo,
         authenticator=dm.authenticator,
+        session_maker=dm.config.db.async_session_maker,
+    )
+    storage_quotas = StorageQuotasBP(
+        name="storage_quotas",
+        url_prefix=url_prefix,
+        storage_quota_repo=dm.storage_quota_repo,
+        authenticator=dm.authenticator,
+        session_maker=dm.config.db.async_session_maker,
+    )
+    project_storages_v2 = ProjectStorageV2BP(
+        name="project_storages_v2",
+        url_prefix=url_prefix,
+        k8s_client=dm.config.nb_config.k8s_v2_client,
+        project_storage_v2_repo=dm.project_storage_v2_repo,
+        authenticator=dm.authenticator,
+        session_maker=dm.config.db.async_session_maker,
     )
     app.blueprint(
         [
@@ -384,7 +407,9 @@ def register_all_handlers(app: Sanic, dm: DependencyManager) -> Sanic:
             capacity_reservation.blueprint(),
             resource_usage.blueprint(),
             internal_authentication.blueprint(),
-            project_storage.blueprint(),
+            storage_flavors.blueprint(),
+            storage_quotas.blueprint(),
+            project_storages_v2.blueprint(),
         ]
     )
     if builds is not None:

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from renku_data_services.crc.db import ClusterRepository, QuotaRepository, ResourcePoolQueryRepository
+from renku_data_services.crc.db import ClusterConfigFinder, QuotaRepository, ResourcePoolQueryRepository
 from renku_data_services.k8s.clients import DummyPriorityClassClient, DummyResourceQuotaClient
 from renku_data_services.k8s.db import K8sDbCache
 from renku_data_services.k8s_cache.config import Config
@@ -21,7 +21,7 @@ class DependencyManager:
     _metrics_repo: MetricsRepository | None = field(default=None, repr=False, init=False)
     _metrics: StagingMetricsService | None = field(default=None, repr=False, init=False)
     _rp_repo: ResourcePoolQueryRepository | None = field(default=None, repr=False, init=False)
-    _cluster_repo: ClusterRepository | None = field(default=None, repr=False, init=False)
+    _cluster_finder: ClusterConfigFinder | None = field(default=None, repr=False, init=False)
 
     def metrics_repo(self) -> MetricsRepository:
         """The DB adapter for metrics."""
@@ -43,11 +43,11 @@ class DependencyManager:
             )
         return self._rp_repo
 
-    def cluster_repo(self) -> ClusterRepository:
+    def cluster_repo(self) -> ClusterConfigFinder:
         """The resource pool repository."""
-        if not self._cluster_repo:
-            self._cluster_repo = ClusterRepository(session_maker=self.config.db.async_session_maker)
-        return self._cluster_repo
+        if not self._cluster_finder:
+            self._cluster_finder = ClusterConfigFinder(session_maker=self.config.db.async_session_maker)
+        return self._cluster_finder
 
     def k8s_cache(self) -> K8sDbCache:
         """The DB adapter for the k8s cache."""
