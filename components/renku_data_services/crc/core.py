@@ -462,9 +462,7 @@ def validate_resource_pool_put_or_patch(
     )
 
 
-def _validate_hibernation_warning_period_patch(
-    rp: apispec.ResourcePoolPatch | models.ResourcePoolPatch,
-) -> int | ResetType | None:
+def _validate_hibernation_warning_period_patch(rp: apispec.ResourcePoolPatch) -> int | ResetType | None:
     """Validate hibernation_warning_period against the idle threshold, which determines when a session hibernates."""
     match rp.idle_threshold, rp.hibernation_warning_period:
         case _, None:
@@ -504,7 +502,7 @@ def _validate_hibernation_warning_period_post(rp: apispec.ResourcePool) -> int |
     """Validate hibernation_warning_period against the idle threshold, which determines when a session hibernates."""
     match rp.idle_threshold, rp.hibernation_warning_period:
         case _, None | 0:
-            return rp.hibernation_warning_period
+            return None
         case 0 | None, int() as warning if warning > 0:
             raise errors.ValidationError(
                 message="The hibernation warning cannot be set when the idle threshold is not set."
@@ -515,6 +513,35 @@ def _validate_hibernation_warning_period_post(rp: apispec.ResourcePool) -> int |
             )
         case _:
             return rp.hibernation_warning_period
+
+
+def _validate_hibernation_warning_period_after_update(
+    existing: models.ResourcePool,
+    update: models.ResourcePoolPatch,
+    idle_threshold_after_update: int | ResetType | None,
+) -> None:
+    """Validate the hibernation_warning_period the pool will have after the update against its idle threshold."""
+    warning_period_after_update = (
+        update.hibernation_warning_period
+        if update.hibernation_warning_period is not None
+        else existing.hibernation_warning_period
+    )
+    match idle_threshold_after_update, warning_period_after_update:
+        case _, None | 0 | ResetType():
+            return
+        case 0 | ResetType(), _ if update.hibernation_warning_period is None:
+            # Clearing the idle threshold also removes the stored warning period
+            return
+        case None | 0 | ResetType(), int():
+            raise errors.ValidationError(
+                message="The hibernation warning cannot be set when the idle threshold is not set."
+            )
+        case int() as idle, int() as warning if warning >= idle:
+            raise errors.ValidationError(
+                message=f"The hibernation_warning_period {warning} must be lower than the idle_threshold ({idle})"
+            )
+        case _:
+            return
 
 
 def validate_resource_pool_update(existing: models.ResourcePool, update: models.ResourcePoolPatch) -> None:
@@ -666,13 +693,10 @@ def validate_resource_pool_update(existing: models.ResourcePool, update: models.
     ):
         raise errors.ValidationError(message="Idle threshold and hibernation threshold need to be larger than 0.")
 
-    hibernation_warning_period = update.hibernation_warning_period
-    if hibernation_warning_period is None:
-        hibernation_warning_period = existing.hibernation_warning_period
     if update.idle_threshold is not None or update.hibernation_warning_period is not None:
-        # Only validate when an the values have actually changed because
-        # otherwise we can cause an error from pre-existing data that is not valid.
-        _validate_hibernation_warning_period_patch(update)
+        # Only validate when the update touches one of these fields, otherwise pre-existing
+        # invalid data would make unrelated updates fail.
+        _validate_hibernation_warning_period_after_update(existing, update, idle_threshold)
 
     default_classes: list[models.ResourceClass] = []
     for cls in classes:
