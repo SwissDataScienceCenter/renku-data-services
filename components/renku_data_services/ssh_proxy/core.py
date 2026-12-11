@@ -29,12 +29,14 @@ class SSHSessionAuthorize:
         fp = fingerprint_ssh_public_key(public_key)
         if fp is None:
             logger.warning(f"No fingerprint could be derived from public key: {public_key}")
-            raise errors.MissingResourceError()
+            raise errors.MissingResourceError(message="public key is invalid")
 
         user_or_cluster = await self.__ssh_key_repo.get_user_or_cluster_by_fingerprint(fp)
         if user_or_cluster is None:
             logger.debug(f"No cluster or user found for pubkey: {fp}")
-            raise errors.MissingResourceError()
+            raise errors.MissingResourceError(
+                message="The session you are trying to access does not exist  or you are not authorized to access it."
+            )
 
         kind, id_ = user_or_cluster
         if kind == "cluster":
@@ -48,12 +50,14 @@ class SSHSessionAuthorize:
         fp = fingerprint_ssh_public_key(public_key)
         if fp is None:
             logger.warning(f"Invalid public key from remote cluster, fingerprint could not be derived: {public_key}")
-            raise errors.MissingResourceError()
+            raise errors.MissingResourceError(message="public key is invalid")
 
         cluster = await self.__cluster_repo.find_by_fingerprint(fp)
         if cluster is None:
             logger.debug(f"No cluster found for fingerprint: {fp}")
-            raise errors.MissingResourceError()
+            raise errors.MissingResourceError(
+                message="The session you are trying to access does not exist  or you are not authorized to access it."
+            )
 
         return await self._check_session_exists(session_id)
 
@@ -63,7 +67,9 @@ class SSHSessionAuthorize:
         sessions = [obj async for obj in self.__k8s_client.list(session_filter)]
         logger.debug(f"Found sessions: {len(sessions)}")
         if not sessions:
-            raise errors.MissingResourceError()
+            raise errors.MissingResourceError(
+                message="The session you are trying to access does not exist  or you are not authorized to access it."
+            )
 
         # For the remote cluster, we just return "default settings" as it already knows
         # how to connect to its own sessions.
