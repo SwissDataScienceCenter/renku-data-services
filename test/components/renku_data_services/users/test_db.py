@@ -137,11 +137,12 @@ async def test_get_user_or_cluster_by_fingerprint(
             username="renku",
             public_host_key="phk1",
             public_host_key_fingerprint="phk1_fp",
-            public_auth_key_fingerprint="pak1_fp",
+            public_auth_key_fingerprint="",  # will be replaced when inserted
         ),
     )
-    sca, _ = await cluster_repo.insert(admin_user, cluster_a)
+    sca, kpair = await cluster_repo.insert(admin_user, cluster_a)
     await ssh_repo.insert_ssh_key(admin_user, _unsaved("userk_fp"))
+    assert kpair is not None
 
     # looking for user key must return user
     result = await ssh_repo.get_user_or_cluster_by_fingerprint("userk_fp")
@@ -151,7 +152,9 @@ async def test_get_user_or_cluster_by_fingerprint(
     assert id_ == user_a.id
 
     # looking for cluster key must return the cluster
-    result = await ssh_repo.get_user_or_cluster_by_fingerprint("phk1_fp")
+    fp = kpair.public_key_fingerprint()
+    assert fp is not None
+    result = await ssh_repo.get_user_or_cluster_by_fingerprint(fp)
     assert result is not None
     kind, id_ = result
     assert kind == "cluster"
