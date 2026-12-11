@@ -9,9 +9,16 @@ from renku_data_services.base_api.error_handler import CustomErrorHandler
 from renku_data_services.base_models.core import AuthenticatedAPIUser
 from renku_data_services.crc.db import ClusterRepository
 from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
+from renku_data_services.k8s.client_interfaces import K8sClient
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER
 from renku_data_services.k8s.db import K8sDbCache
-from renku_data_services.k8s.models import K8sObject, K8sObjectFilter
+from renku_data_services.k8s.models import (
+    DeletePropagationPolicy,
+    K8sObject,
+    K8sObjectFilter,
+    K8sObjectMeta,
+    K8sPatches,
+)
 from renku_data_services.migrations.core import run_migrations_for_app
 from renku_data_services.notebooks.constants import AMALTHEA_SESSION_GVK
 from renku_data_services.ssh_proxy import apispec as ssh_proxy_apispec
@@ -29,11 +36,28 @@ SESSION_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
 URL = "/api/secrets/internal/sessions/{session_id}/authorize"
 
 
-class CacheOnlyK8sClient:
+class CacheOnlyK8sClient(K8sClient):
     """Minimal K8sClient that only lists objects from the DB cache, so no cluster is needed."""
 
     def __init__(self, cache: K8sDbCache) -> None:
         self.cache = cache
+
+    async def create(self, obj: K8sObject, refresh: bool) -> K8sObject:
+        if obj.user_id is None:
+            obj.user_id = "renku"
+        await self.cache.upsert(obj)
+        return obj
+
+    async def patch(self, meta: K8sObjectMeta, patch: K8sPatches) -> K8sObject:
+        raise NotImplementedError("patch not implemented in test client")
+
+    async def delete(
+        self, meta: K8sObjectMeta, propagation_policy: DeletePropagationPolicy = DeletePropagationPolicy.foreground
+    ) -> None:
+        await self.cache.delete(meta)
+
+    async def get(self, meta: K8sObjectMeta) -> K8sObject | None:
+        return await self.cache.get(meta)
 
     async def list(self, _filter: K8sObjectFilter) -> AsyncIterator[K8sObject]:
         async for obj in self.cache.list(_filter):
@@ -45,7 +69,7 @@ async def ssh_proxy_client(app_manager_instance) -> SanicReusableASGITestClient:
     run_migrations_for_app("common")
     session_maker = app_manager_instance.config.db.async_session_maker
     k8s_client = CacheOnlyK8sClient(K8sDbCache(session_maker=session_maker))  # type: ignore[arg-type]
-    remote_ssh_setup = RemoteClusterSshSetup(k8s_client)
+    remote_ssh_setup = RemoteClusterSshSetup(k8s_client, "renku-test")
     authorizer = SSHSessionAuthorize(
         ssh_key_repo=SSHKeyRepository(session_maker=session_maker),
         k8s_client=k8s_client,  # type: ignore[arg-type]

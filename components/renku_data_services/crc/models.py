@@ -787,6 +787,10 @@ class SshKeyPair:
     public_part: str
     private_part: str
 
+    def public_key_fingerprint(self) -> str | None:
+        """Returnt the fingerprint (sha256) of the public key."""
+        return fingerprint_ssh_public_key(self.public_part)
+
 
 @dataclass(frozen=True, eq=True, kw_only=True)
 class UnsavedStorageFlavor:

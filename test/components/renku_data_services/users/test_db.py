@@ -10,10 +10,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from renku_data_services.base_models.core import APIUser, AuthenticatedAPIUser
 from renku_data_services.base_models.nel import Nel
+from renku_data_services.crc.db import ClusterRepository
+from renku_data_services.crc.models import ClusterSettings, SessionProtocol, SshSettings
+from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
+from renku_data_services.data_api.dependencies import DependencyManager
 from renku_data_services.errors import errors
+from renku_data_services.k8s.db import K8sDbCache
 from renku_data_services.migrations.core import run_migrations_for_app
 from renku_data_services.users.db import DbUsernameResolver, SSHKeyRepository, UserRepo
 from renku_data_services.users.models import UnsavedSSHKey, UserInfo
+from test.components.renku_data_services.ssh_proxy.test_blueprints import CacheOnlyK8sClient
 
 
 @dataclass
@@ -101,3 +107,59 @@ async def test_ssh_key_scoped_to_owner(app_manager_instance) -> None:
         await repo.get_ssh_key(requested_by=user_b, key_id=created.id)
     await repo.delete_ssh_key(requested_by=user_b, key_id=created.id)
     assert [k.id for k in await repo.get_ssh_keys(requested_by=user_a)] == [created.id]
+
+
+async def test_get_user_or_cluster_by_fingerprint(
+    cluster, app_manager_instance: DependencyManager, admin_user: APIUser
+) -> None:
+    run_migrations_for_app("common")
+
+    user_a = await app_manager_instance.kc_user_repo.get_or_create_user(admin_user, admin_user.id or "")
+    assert user_a is not None
+    ssh_repo = SSHKeyRepository(app_manager_instance.config.db.async_session_maker)
+    db_cache = K8sDbCache(app_manager_instance.config.db.async_session_maker)
+    remote_ssh_setup = RemoteClusterSshSetup(CacheOnlyK8sClient(db_cache), "renku-test")
+    cluster_repo = ClusterRepository(app_manager_instance.config.db.async_session_maker, remote_ssh_setup)
+
+    cluster_a = ClusterSettings(
+        name="",
+        config_name="test-cluster.yaml",
+        session_protocol=SessionProtocol.HTTP,
+        session_host="localhost",
+        session_port=8080,
+        session_path="/renku-session",
+        session_ingress_annotations={},
+        session_tls_secret_name="secret-tls",
+        session_storage_class="blob",
+        ssh_settings=SshSettings(
+            target_host="localhost",
+            target_port=2222,
+            username="renku",
+            public_host_key="phk1",
+            public_host_key_fingerprint="phk1_fp",
+            public_auth_key_fingerprint="",  # will be replaced when inserted
+        ),
+    )
+    sca, kpair = await cluster_repo.insert(admin_user, cluster_a)
+    await ssh_repo.insert_ssh_key(admin_user, _unsaved("userk_fp"))
+    assert kpair is not None
+
+    # looking for user key must return user
+    result = await ssh_repo.get_user_or_cluster_by_fingerprint("userk_fp")
+    assert result is not None, "No user or cluster found for fingerprint"
+    kind, id_ = result
+    assert kind == "user"
+    assert id_ == user_a.id
+
+    # looking for cluster key must return the cluster
+    fp = kpair.public_key_fingerprint()
+    assert fp is not None
+    result = await ssh_repo.get_user_or_cluster_by_fingerprint(fp)
+    assert result is not None
+    kind, id_ = result
+    assert kind == "cluster"
+    assert id_ == sca.id
+
+    # not found
+    result = await ssh_repo.get_user_or_cluster_by_fingerprint("not-exists")
+    assert result is None
