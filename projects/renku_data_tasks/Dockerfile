@@ -25,7 +25,7 @@ RUN if $DEV_BUILD ; then \
 RUN /home/renku/.local/bin/poetry -C projects/renku_data_tasks build-project -f wheel --custom-temp-path=/tmp
 RUN env/bin/pip --no-cache-dir install projects/renku_data_tasks/dist/*.whl
 
-FROM python:3.13-slim-bookworm
+FROM python:3.15-slim-bookworm
 ARG USER_UID=1000
 ARG USER_GID=$USER_UID
 RUN apt-get update && apt-get install -y \
