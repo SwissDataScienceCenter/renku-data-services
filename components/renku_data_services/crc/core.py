@@ -307,7 +307,8 @@ def validate_resource_pool_post(
     hibernation_threshold = body.hibernation_threshold
     if hibernation_threshold == 0:
         hibernation_threshold = None
-    hibernation_warning_period = _validate_hibernation_warning_period_post(body)
+    _check_hibernation_warning_period(body.idle_threshold, body.hibernation_warning_period)
+    hibernation_warning_period = body.hibernation_warning_period or None
 
     quota = validate_quota(body=body.quota) if body.quota else None
     remote = validate_remote(body=body.remote) if body.remote else None
@@ -427,15 +428,11 @@ def validate_resource_pool_put_or_patch(
             remote = validate_remote_put(r)
 
     platform = __validate_runtime_platform(body=body.platform) if body.platform else None
-    match body:
-        case apispec.ResourcePoolPut():
-            hibernation_warning_period = _validate_hibernation_warning_period_put(body)
-        case apispec.ResourcePoolPatch():
-            hibernation_warning_period = _validate_hibernation_warning_period_patch(body)
-        case _:
-            raise errors.ProgrammingError(
-                message=f"Got unexpected body type {type(body)} when validating resource pool put or patch."
-            )
+    if method == "PUT":
+        # PUT replaces the whole pool, so the body has to be valid on its own.
+        # PATCH bodies are validated against the existing pool in validate_resource_pool_update.
+        _check_hibernation_warning_period(body.idle_threshold, body.hibernation_warning_period)
+    hibernation_warning_period = _threshold_put_or_patch(method, body.hibernation_warning_period)
 
     cpu_limit_factorrr: None | ResetType | float = None
     match method, body.cpu_limit_factor:
@@ -450,8 +447,8 @@ def validate_resource_pool_put_or_patch(
         name=body.name,
         classes=classes,
         quota=quota,
-        idle_threshold=RESET if body.idle_threshold == 0 else body.idle_threshold,
-        hibernation_threshold=RESET if body.hibernation_threshold == 0 else body.hibernation_threshold,
+        idle_threshold=_threshold_put_or_patch(method, body.idle_threshold),
+        hibernation_threshold=_threshold_put_or_patch(method, body.hibernation_threshold),
         hibernation_warning_period=hibernation_warning_period,
         default=body.default,
         public=body.public,
@@ -462,48 +459,26 @@ def validate_resource_pool_put_or_patch(
     )
 
 
-def _validate_hibernation_warning_period_patch(rp: apispec.ResourcePoolPatch) -> int | ResetType | None:
-    """Validate hibernation_warning_period against the idle threshold, which determines when a session hibernates."""
-    match rp.idle_threshold, rp.hibernation_warning_period:
-        case _, None:
-            return None
-        case 0, int() as warning if warning > 0:
-            raise errors.ValidationError(
-                message="The hibernation warning cannot be set when the idle threshold is not set."
-            )
-        case _, 0 | ResetType():
+def _threshold_put_or_patch(method: Literal["PATCH", "PUT"], threshold: int | None) -> int | ResetType | None:
+    """Convert a threshold or period from a PUT or PATCH body, where 0 removes the value.
+
+    PUT replaces the whole pool, so an omitted value is removed as well.
+    """
+    match method, threshold:
+        case _, 0:
             return RESET
-        case int() as idle, int() as warning if warning >= idle:
-            raise errors.ValidationError(
-                message=f"The hibernation_warning_period {warning} must be lower than the idle_threshold ({idle})"
-            )
-        case _:
-            return rp.hibernation_warning_period
-
-
-def _validate_hibernation_warning_period_put(rp: apispec.ResourcePoolPut) -> int | ResetType | None:
-    """Validate hibernation_warning_period against the idle threshold, which determines when a session hibernates."""
-    match rp.idle_threshold, rp.hibernation_warning_period:
-        case _, None | 0:
+        case "PUT", None:
             return RESET
-        case 0 | None, int() as warning if warning > 0:
-            raise errors.ValidationError(
-                message="The hibernation warning cannot be set when the idle threshold is not set."
-            )
-        case int() as idle, int() as warning if warning >= idle:
-            raise errors.ValidationError(
-                message=f"The hibernation_warning_period {warning} must be lower than the idle_threshold ({idle})"
-            )
         case _:
-            return rp.hibernation_warning_period
+            return threshold
 
 
-def _validate_hibernation_warning_period_post(rp: apispec.ResourcePool) -> int | None:
-    """Validate hibernation_warning_period against the idle threshold, which determines when a session hibernates."""
-    match rp.idle_threshold, rp.hibernation_warning_period:
+def _check_hibernation_warning_period(idle_threshold: int | None, warning_period: int | None) -> None:
+    """A warning period larger than 0 requires an idle threshold and has to be lower than it."""
+    match idle_threshold, warning_period:
         case _, None | 0:
-            return None
-        case 0 | None, int() as warning if warning > 0:
+            return
+        case None | 0, int():
             raise errors.ValidationError(
                 message="The hibernation warning cannot be set when the idle threshold is not set."
             )
@@ -511,8 +486,6 @@ def _validate_hibernation_warning_period_post(rp: apispec.ResourcePool) -> int |
             raise errors.ValidationError(
                 message=f"The hibernation_warning_period {warning} must be lower than the idle_threshold ({idle})"
             )
-        case _:
-            return rp.hibernation_warning_period
 
 
 def _validate_hibernation_warning_period_after_update(
@@ -521,27 +494,19 @@ def _validate_hibernation_warning_period_after_update(
     idle_threshold_after_update: int | ResetType | None,
 ) -> None:
     """Validate the hibernation_warning_period the pool will have after the update against its idle threshold."""
-    warning_period_after_update = (
-        update.hibernation_warning_period
-        if update.hibernation_warning_period is not None
-        else existing.hibernation_warning_period
-    )
-    match idle_threshold_after_update, warning_period_after_update:
-        case _, None | 0 | ResetType():
-            return
-        case 0 | ResetType(), _ if update.hibernation_warning_period is None:
+    idle_threshold = idle_threshold_after_update if isinstance(idle_threshold_after_update, int) else None
+    warning_period: int | None
+    match update.idle_threshold, update.hibernation_warning_period:
+        case 0 | ResetType(), None:
             # Clearing the idle threshold also removes the stored warning period
-            return
-        case None | 0 | ResetType(), int():
-            raise errors.ValidationError(
-                message="The hibernation warning cannot be set when the idle threshold is not set."
-            )
-        case int() as idle, int() as warning if warning >= idle:
-            raise errors.ValidationError(
-                message=f"The hibernation_warning_period {warning} must be lower than the idle_threshold ({idle})"
-            )
+            warning_period = None
+        case _, None:
+            warning_period = existing.hibernation_warning_period
+        case _, int() as new_warning_period:
+            warning_period = new_warning_period
         case _:
-            return
+            warning_period = None
+    _check_hibernation_warning_period(idle_threshold, warning_period)
 
 
 def validate_resource_pool_update(existing: models.ResourcePool, update: models.ResourcePoolPatch) -> None:
