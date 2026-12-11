@@ -204,7 +204,7 @@ class TestDependencyManager(DependencyManager):
         job_client = DepositUploadJobClient(client)
         secret_client = K8sSecretClient(client)
 
-        remote_ssh_setup = RemoteClusterSshSetup(client, default_kubeconfig.sync_api().namespace)
+        remote_ssh_setup = RemoteClusterSshSetup(client, default_kubeconfig.get_namespace() or "default")
         cluster_repo = ClusterRepository(session_maker=config.db.async_session_maker, remote_ssh_setup=remote_ssh_setup)
 
         shipwright_client = None
