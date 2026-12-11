@@ -301,6 +301,12 @@ def validate_resource_pool_post(
     ):
         raise errors.ValidationError(message="Idle threshold and hibernation threshold need to be larger than 0.")
 
+    if body.hibernation_warning_period is not None and body.hibernation_warning_period > 0 and not body.idle_threshold:
+        raise errors.ValidationError(
+            message="If the the idle threshold is zero or unset, "
+            "the hibernation warning period also has to be zero or unset."
+        )
+
     idle_threshold = body.idle_threshold
     if idle_threshold == 0:
         idle_threshold = None
