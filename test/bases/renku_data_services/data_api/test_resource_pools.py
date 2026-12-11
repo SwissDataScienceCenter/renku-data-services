@@ -669,6 +669,7 @@ async def test_put_resource_pool_hibernation_warning_period(
     put.pop("idle_threshold", None)
     put.pop("hibernation_warning_period", None)
     put["classes"] = rp["classes"]
+    put["platform"] = rp["platform"]
     put.update(thresholds)
     _, res = await sanic_client.put(f"/api/data/resource_pools/{rp['id']}", headers=admin_headers, json=put)
     assert res.status_code == expected_status_code, res.text
@@ -698,6 +699,7 @@ async def test_put_resource_pool_removes_omitted_threshold(
 
     put = deepcopy(valid_resource_pool_payload)
     put["classes"] = rp["classes"]
+    put["platform"] = rp["platform"]
     del put[threshold]
     _, res = await sanic_client.put(f"/api/data/resource_pools/{rp['id']}", headers=admin_headers, json=put)
     assert res.status_code == 200, res.text
