@@ -627,20 +627,11 @@ def validate_resource_pool_update(existing: models.ResourcePool, update: models.
     ):
         raise errors.ValidationError(message="Idle threshold and hibernation threshold need to be larger than 0.")
 
-    def _apply_threshold_patch(new: int | ResetType | None, existing: int | None) -> int | None:
-        """Apply a threshold patch the same way the db layer does: 0 or RESET unsets, None keeps the existing value."""
-        match new:
-            case 0 | ResetType.Reset:
-                return None
-            case int():
-                return new
-            case _:
-                return existing
-
-    validate_hibernation_warning_period(
-        _apply_threshold_patch(update.idle_threshold, existing.idle_threshold),
-        _apply_threshold_patch(update.hibernation_warning_period, existing.hibernation_warning_period),
-    )
+    hibernation_warning_period = update.hibernation_warning_period
+    if hibernation_warning_period is None:
+        hibernation_warning_period = existing.hibernation_warning_period
+    if update.idle_threshold is not None or update.hibernation_warning_period is not None:
+        validate_hibernation_warning_period(idle_threshold, hibernation_warning_period)
 
     default_classes: list[models.ResourceClass] = []
     for cls in classes:
