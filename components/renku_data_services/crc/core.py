@@ -689,6 +689,7 @@ def validate_cluster(body: apispec.Cluster) -> models.ClusterSettings:
         )
         if body.ssh_settings
         else None,
+        session_ingress_use_default_cluster_tls_cert=body.session_ingress_use_default_cluster_tls_cert,
     )
 
 
