@@ -71,6 +71,12 @@ class K8sWatcher:
                     raise e
             else:
                 objects_in_k8s[obj.name] = obj
+                if obj.user_id is None:
+                    logger.warning(
+                        f"Skipping upsert of {kind} {obj.name} in cluster {client.get_cluster().id} "
+                        "because user_id is None (missing or empty labels)."
+                    )
+                    continue
                 await self.__cache.upsert(obj)
 
         cache_iter = aiter(self.__cache.list(fltr))
@@ -331,6 +337,12 @@ def k8s_object_handler(
             return
         k8s_object = obj.to_k8s_object()
         k8s_object.user_id = obj.user_id
+        if k8s_object.user_id is None:
+            logger.warning(
+                f"Skipping upsert of {k8s_object.gvk.kind} {k8s_object.name} "
+                "because user_id is None (missing or empty labels)."
+            )
+            return
         await cache.upsert(k8s_object)
 
     return handler
