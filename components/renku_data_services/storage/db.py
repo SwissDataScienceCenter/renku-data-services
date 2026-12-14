@@ -18,7 +18,7 @@ from renku_data_services.base_models import RESET
 from renku_data_services.crc import orm as rp_schemas
 from renku_data_services.crc.db import StorageQuotaRepository
 from renku_data_services.k8s.constants import ClusterId
-from renku_data_services.k8s.models import K8sPersistentVolumeClaimV2
+from renku_data_services.k8s.models import K8sPersistentVolumeClaim
 from renku_data_services.project import orm as project_schemas
 from renku_data_services.storage import constants, models
 from renku_data_services.storage import orm as schemas
@@ -244,10 +244,10 @@ class ProjectStorageV2Repository:
 
         # Check if the PVC should already exist
         if storage_orm.k8s_pvc_name:
-            meta = K8sPersistentVolumeClaimV2.meta(
+            meta = K8sPersistentVolumeClaim.meta(
                 name=storage_orm.k8s_pvc_name, namespace=namespace, cluster_id=cluster.id
             )
-            pvc = await k8s_client.get_persistent_volume_claim_v2(meta)
+            pvc = await k8s_client.get_persistent_volume_claim(meta)
             if pvc is None:
                 raise errors.ProgrammingError(
                     message=f"Storage quota with ID '{storage_orm.storage_quota_id}' has lost its persistent volume."
@@ -263,7 +263,7 @@ class ProjectStorageV2Repository:
         # Create the PVC
         async with self._with_locked_project_storage(session=session, storage_orm=storage_orm) as locked_orm:
             k8s_pvc_name = f"{constants.PROJECT_STORAGE_V2_PVC_PREFIX}-{str(locked_orm.id).lower()}"
-            new_pvc = K8sPersistentVolumeClaimV2.new(
+            new_pvc = K8sPersistentVolumeClaim.new(
                 name=k8s_pvc_name,
                 namespace=namespace,
                 cluster=cluster.id,
@@ -278,7 +278,7 @@ class ProjectStorageV2Repository:
                     "renku.io/storage_quota_id": str(sq_orm.id),
                 },
             )
-            pvc = await k8s_client.create_persistent_volume_claim_v2(new_pvc)
+            pvc = await k8s_client.create_persistent_volume_claim(new_pvc)
             locked_orm.k8s_pvc_name = k8s_pvc_name
             locked_orm.k8s_pvc_status = pvc.get_status()
             locked_orm.actual_size = pvc.get_actual_size()
@@ -423,12 +423,12 @@ class ProjectStorageV2Repository:
                             f"({locked_orm.requested_size} -> {patch.requested_size_bytes}), only extended."
                         )
 
-                    meta = K8sPersistentVolumeClaimV2.meta(
+                    meta = K8sPersistentVolumeClaim.meta(
                         name=locked_orm.k8s_pvc_name, namespace=namespace, cluster_id=cluster.id
                     )
                     new_size_str = f"{patch.requested_size_bytes.to_gibi()}Gi"
                     k8s_pvc_patch: dict[str, Any] = {"spec": {"resources": {"requests": {"storage": new_size_str}}}}
-                    pvc = await k8s_client.patch_persistent_volume_claim_v2(meta, k8s_pvc_patch)
+                    pvc = await k8s_client.patch_persistent_volume_claim(meta, k8s_pvc_patch)
                     locked_orm.k8s_pvc_status = pvc.get_status()
                 locked_orm.requested_size = patch.requested_size_bytes
                 locked_orm.actual_size = None
@@ -445,7 +445,7 @@ class ProjectStorageV2Repository:
             # NOTE: Update the PVC after flushing: if the `project_id` foreign key does not exist,
             # the transaction is aborted before we patch the annotations in Kubernetes
             if storage_orm.k8s_pvc_name:
-                meta = K8sPersistentVolumeClaimV2.meta(
+                meta = K8sPersistentVolumeClaim.meta(
                     name=storage_orm.k8s_pvc_name, namespace=namespace, cluster_id=cluster.id
                 )
                 k8s_pvc_patch = {
@@ -455,7 +455,7 @@ class ProjectStorageV2Repository:
                         },
                     }
                 }
-                pvc = await k8s_client.patch_persistent_volume_claim_v2(meta, k8s_pvc_patch)
+                pvc = await k8s_client.patch_persistent_volume_claim(meta, k8s_pvc_patch)
 
         if patch.unsafe_storage_quota_id is not None and patch.unsafe_storage_quota_id != storage_orm.storage_quota_id:
             # Chech that we do not move across clusters
@@ -481,7 +481,7 @@ class ProjectStorageV2Repository:
             # NOTE: Update the PVC after flushing: if the `storage_quota_id` foreign key does not exist,
             # the transaction is aborted before we patch the annotations in Kubernetes
             if storage_orm.k8s_pvc_name:
-                meta = K8sPersistentVolumeClaimV2.meta(
+                meta = K8sPersistentVolumeClaim.meta(
                     name=storage_orm.k8s_pvc_name, namespace=namespace, cluster_id=cluster.id
                 )
                 k8s_pvc_patch = {
@@ -492,7 +492,7 @@ class ProjectStorageV2Repository:
                         },
                     }
                 }
-                pvc = await k8s_client.patch_persistent_volume_claim_v2(meta, k8s_pvc_patch)
+                pvc = await k8s_client.patch_persistent_volume_claim(meta, k8s_pvc_patch)
 
         if patch.unsafe_k8s_pvc_name is not None and patch.unsafe_k8s_pvc_name != storage_orm.k8s_pvc_name:
             storage_orm.k8s_pvc_name = patch.unsafe_k8s_pvc_name if patch.unsafe_k8s_pvc_name is not RESET else None
@@ -538,10 +538,10 @@ class ProjectStorageV2Repository:
 
         async with self._with_locked_project_storage(session=session, storage_orm=storage_orm) as locked_orm:
             if locked_orm.k8s_pvc_name:
-                meta = K8sPersistentVolumeClaimV2.meta(
+                meta = K8sPersistentVolumeClaim.meta(
                     name=locked_orm.k8s_pvc_name, namespace=namespace, cluster_id=cluster.id
                 )
-                await k8s_client.delete_persistent_volume_claim_v2(meta)
+                await k8s_client.delete_persistent_volume_claim(meta)
 
             await session.delete(locked_orm)
             await session.flush()

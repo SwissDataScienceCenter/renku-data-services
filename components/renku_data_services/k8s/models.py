@@ -506,72 +506,6 @@ class K8sPersistentVolumeClaim(K8sObject):
             manifest=manifest,
         )
 
-    @property
-    def meta(self) -> K8sObjectMeta:
-        """Extract the metadata."""
-        return K8sObjectMeta(
-            name=self.name,
-            namespace=self.namespace,
-            cluster=self.cluster,
-            gvk=self.gvk,
-            user_id=self.user_id,
-        )
-
-    @classmethod
-    def new(
-        cls,
-        name: str,
-        cluster: ClusterId,
-        namespace: str,
-        accessModes: list[str],
-        storage_class: str,
-        size: ByteSize,
-        labels: dict[str, str],
-    ) -> Self:
-        """Create a new perstistent volume claim."""
-        return cls(
-            name=name,
-            namespace=namespace,
-            cluster=cluster,
-            manifest=Box(
-                {
-                    "metadata": {
-                        "namespace": namespace,
-                        "name": name,
-                        "labels": labels,
-                    },
-                    "spec": {
-                        "accessModes": accessModes,
-                        "storageClassName": storage_class,
-                        "resources": {"requests": {"storage": f"{size.to_gibi()}Gi"}},
-                    },
-                }
-            ),
-        )
-
-    def get_storage_class(self) -> str:
-        """Return the storage class name from the manifest."""
-        return str(self.manifest.spec.storageClassName)
-
-
-class K8sPersistentVolumeClaimV2(K8sObject):
-    """Represents a k8s persistent volume claim (v2)."""
-
-    def __init__(
-        self,
-        name: str,
-        namespace: str,
-        cluster: ClusterId,
-        manifest: Box,
-    ) -> None:
-        super().__init__(
-            name=name,
-            namespace=namespace,
-            cluster=cluster,
-            gvk=GVK(version="v1", kind="PersistentVolumeClaim"),
-            manifest=manifest,
-        )
-
     @classmethod
     def new(
         cls,
@@ -618,7 +552,7 @@ class K8sPersistentVolumeClaimV2(K8sObject):
 
     @classmethod
     def from_k8s_object(cls, k8s_object: K8sObject) -> Self:
-        """Convert a k8s object to a K8sPersistentVolumeClaimV2 object."""
+        """Convert a k8s object to a K8sPersistentVolumeClaim object."""
         assert k8s_object.namespace is not None
         return cls(
             name=k8s_object.name,

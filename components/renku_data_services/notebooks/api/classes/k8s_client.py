@@ -10,7 +10,7 @@ from typing import cast
 import httpx
 from box import Box
 from kr8s import NotFoundError, ServerError
-from kr8s.asyncio.objects import PersistentVolumeClaim, Pod, Secret, StatefulSet
+from kr8s.asyncio.objects import Pod, Secret, StatefulSet
 
 from renku_data_services.app_config import logging
 from renku_data_services.base_models import APIUser
@@ -25,10 +25,8 @@ from renku_data_services.k8s.models import (
     K8sObject,
     K8sObjectFilter,
     K8sObjectMeta,
-    K8sPatch,
     K8sPatches,
     K8sPersistentVolumeClaim,
-    K8sPersistentVolumeClaimV2,
     K8sSecret,
 )
 from renku_data_services.notebooks.api.classes.auth import GitlabToken, RenkuTokens
@@ -495,53 +493,22 @@ class NotebookK8sClient(SecretClient):
             result = await self.patch_secret(secret, secret.to_patch())
         return result
 
-    async def get_persistent_volume_claim(self, name: str) -> K8sPersistentVolumeClaim | None:
-        """Get a persistent volume claim by name."""
-
-        obj = await self._get(name, GVK.from_kr8s_object(PersistentVolumeClaim), None)
-        if not obj:
-            return None
-
-        cluster = await self.__client.cluster_by_id(obj.cluster)
-        return K8sPersistentVolumeClaim(
-            name=obj.name, namespace=cluster.namespace, cluster=obj.cluster, manifest=obj.manifest
-        )
-
-    async def delete_persistent_volume(self, name: str) -> None:
-        """Delete a persistent volume."""
-
-        obj = await self.get_persistent_volume_claim(name)
-        if obj:
-            await self.__client.delete(obj)
-
-    async def create_persistent_volume(self, pvc: K8sPersistentVolumeClaim) -> None:
-        """Create a persistent volume for the given project storage."""
-
-        await self.__client.create(pvc, True)
-
-    async def patch_persistent_volume(self, pvc: K8sObjectMeta, patch: K8sPatch) -> None:
-        """Create a persistent volume for the given project storage."""
-
-        await self.__client.patch(pvc, patch)
-
     # NOTE: fully cluster-aware methods below
-    async def get_persistent_volume_claim_v2(self, pvc: K8sObjectMeta) -> K8sPersistentVolumeClaimV2 | None:
-        """Get a persistent volume claim (v2)."""
+    async def get_persistent_volume_claim(self, pvc: K8sObjectMeta) -> K8sPersistentVolumeClaim | None:
+        """Get a persistent volume claim."""
         obj = await self.__client.get(pvc)
-        return K8sPersistentVolumeClaimV2.from_k8s_object(obj) if obj is not None else None
+        return K8sPersistentVolumeClaim.from_k8s_object(obj) if obj is not None else None
 
-    async def create_persistent_volume_claim_v2(self, pvc: K8sPersistentVolumeClaimV2) -> K8sPersistentVolumeClaimV2:
-        """Create a persistent volume claim (v2)."""
+    async def create_persistent_volume_claim(self, pvc: K8sPersistentVolumeClaim) -> K8sPersistentVolumeClaim:
+        """Create a persistent volume claim."""
         obj = await self.__client.create(pvc, True)
-        return K8sPersistentVolumeClaimV2.from_k8s_object(obj)
+        return K8sPersistentVolumeClaim.from_k8s_object(obj)
 
-    async def patch_persistent_volume_claim_v2(
-        self, pvc: K8sObjectMeta, patch: K8sPatches
-    ) -> K8sPersistentVolumeClaimV2:
-        """Patch a persistent volume claim (v2)."""
+    async def patch_persistent_volume_claim(self, pvc: K8sObjectMeta, patch: K8sPatches) -> K8sPersistentVolumeClaim:
+        """Patch a persistent volume claim."""
         obj = await self.__client.patch(pvc, patch)
-        return K8sPersistentVolumeClaimV2.from_k8s_object(obj)
+        return K8sPersistentVolumeClaim.from_k8s_object(obj)
 
-    async def delete_persistent_volume_claim_v2(self, pvc: K8sObjectMeta) -> None:
-        """Delete a persistent volume claim (v2)."""
+    async def delete_persistent_volume_claim(self, pvc: K8sObjectMeta) -> None:
+        """Delete a persistent volume claim."""
         await self.__client.delete(pvc)

@@ -15,7 +15,7 @@ from renku_data_services.k8s.models import (
     ClusterConnection,
     K8sObjectMeta,
     K8sPatches,
-    K8sPersistentVolumeClaimV2,
+    K8sPersistentVolumeClaim,
 )
 from renku_data_services.storage import orm as schemas
 from renku_data_services.storage.db import ProjectStorageV2Repository
@@ -69,10 +69,10 @@ class ProjectStorageSyncHanlder:
                     cluster_id = ClusterId(rp_orm.cluster_id) if rp_orm.cluster_id is not None else None
                     cluster = await self.k8s_client.cluster_by_id(cluster_id=cluster_id)
                     namespace = cluster.namespace
-                    meta = K8sPersistentVolumeClaimV2.meta(
+                    meta = K8sPersistentVolumeClaim.meta(
                         name=storage_orm.k8s_pvc_name, namespace=namespace, cluster_id=cluster.id
                     )
-                    pvc = await self.k8s_client.get_persistent_volume_claim_v2(meta)
+                    pvc = await self.k8s_client.get_persistent_volume_claim(meta)
                     if pvc is None:
                         logger.error(
                             f"Storage quota with ID '{storage_orm.storage_quota_id}' has lost its persistent volume."
@@ -123,10 +123,10 @@ class ProjectStorageSyncHanlder:
                     cluster_id = ClusterId(rp_orm.cluster_id) if rp_orm.cluster_id is not None else None
                     cluster = await self.k8s_client.cluster_by_id(cluster_id=cluster_id)
                     namespace = cluster.namespace
-                    meta = K8sPersistentVolumeClaimV2.meta(
+                    meta = K8sPersistentVolumeClaim.meta(
                         name=storage_orm.k8s_pvc_name, namespace=namespace, cluster_id=cluster.id
                     )
-                    pvc = await self.k8s_client.get_persistent_volume_claim_v2(meta)
+                    pvc = await self.k8s_client.get_persistent_volume_claim(meta)
                     if pvc is None:
                         logger.error(
                             f"Storage quota with ID '{storage_orm.storage_quota_id}' has lost its persistent volume."
@@ -148,7 +148,7 @@ class ProjectStorageSyncHanlder:
                         await session.flush()
                         await session.refresh(locked_orm)
                     # Make sure the PVC metadata is up to date
-                    meta = K8sPersistentVolumeClaimV2.meta(
+                    meta = K8sPersistentVolumeClaim.meta(
                         name=storage_orm.k8s_pvc_name, namespace=namespace, cluster_id=cluster.id
                     )
                     k8s_pvc_patch = {
@@ -162,7 +162,7 @@ class ProjectStorageSyncHanlder:
                         }
                     }
                     try:
-                        await self.k8s_client.patch_persistent_volume_claim_v2(meta, k8s_pvc_patch)
+                        await self.k8s_client.patch_persistent_volume_claim(meta, k8s_pvc_patch)
                     except Exception as err:
                         logger.error(f"Could not patch PVC '{namespace}/{storage_orm.k8s_pvc_name}': {err}")
 
@@ -197,23 +197,21 @@ class ProjectStorageK8sClient:
         return await self.__client.cluster_by_id(cluster_id)
 
     # NOTE: fully cluster-aware methods below
-    async def get_persistent_volume_claim_v2(self, pvc: K8sObjectMeta) -> K8sPersistentVolumeClaimV2 | None:
-        """Get a persistent volume claim (v2)."""
+    async def get_persistent_volume_claim(self, pvc: K8sObjectMeta) -> K8sPersistentVolumeClaim | None:
+        """Get a persistent volume claim."""
         obj = await self.__client.get(pvc)
-        return K8sPersistentVolumeClaimV2.from_k8s_object(obj) if obj is not None else None
+        return K8sPersistentVolumeClaim.from_k8s_object(obj) if obj is not None else None
 
-    async def create_persistent_volume_claim_v2(self, pvc: K8sPersistentVolumeClaimV2) -> K8sPersistentVolumeClaimV2:
-        """Create a persistent volume claim (v2)."""
+    async def create_persistent_volume_claim(self, pvc: K8sPersistentVolumeClaim) -> K8sPersistentVolumeClaim:
+        """Create a persistent volume claim."""
         obj = await self.__client.create(pvc, True)
-        return K8sPersistentVolumeClaimV2.from_k8s_object(obj)
+        return K8sPersistentVolumeClaim.from_k8s_object(obj)
 
-    async def patch_persistent_volume_claim_v2(
-        self, pvc: K8sObjectMeta, patch: K8sPatches
-    ) -> K8sPersistentVolumeClaimV2:
-        """Patch a persistent volume claim (v2)."""
+    async def patch_persistent_volume_claim(self, pvc: K8sObjectMeta, patch: K8sPatches) -> K8sPersistentVolumeClaim:
+        """Patch a persistent volume claim."""
         obj = await self.__client.patch(pvc, patch)
-        return K8sPersistentVolumeClaimV2.from_k8s_object(obj)
+        return K8sPersistentVolumeClaim.from_k8s_object(obj)
 
-    async def delete_persistent_volume_claim_v2(self, pvc: K8sObjectMeta) -> None:
-        """Delete a persistent volume claim (v2)."""
+    async def delete_persistent_volume_claim(self, pvc: K8sObjectMeta) -> None:
+        """Delete a persistent volume claim."""
         await self.__client.delete(pvc)
