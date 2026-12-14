@@ -470,9 +470,16 @@ class ResourcePoolORM(BaseORM):
         # flavor, which this column order cannot see.
         order_by="[ResourceClassORM.id]",
     )
+
     idle_threshold: Mapped[int | None] = mapped_column(default=None)
+    """How long (in seconds) the session is idle for before it is hibernated."""
+
     hibernation_threshold: Mapped[int | None] = mapped_column(default=None)
+    """How long (in seconds) the session is hibernated for before it is fully removed."""
+
     hibernation_warning_period: Mapped[int | None] = mapped_column(default=None)
+    """How long (in seconds) before the session is hibernated for idleness we warn the user about it."""
+
     default: Mapped[bool] = mapped_column(default=False, index=True)
     public: Mapped[bool] = mapped_column(default=False, index=True)
     remote_provider_id: Mapped[str | None] = mapped_column(
