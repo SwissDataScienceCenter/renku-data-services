@@ -1,5 +1,7 @@
 """Business logic for ssh proxy."""
 
+from typing import cast
+
 from renku_data_services import errors
 from renku_data_services.app_config import logging
 from renku_data_services.crc.db import ClusterRepository
@@ -8,6 +10,7 @@ from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER
 from renku_data_services.k8s.models import K8sObject, K8sObjectFilter
 from renku_data_services.notebooks.constants import AMALTHEA_SESSION_GVK
 from renku_data_services.resource_usage.core import K8sClient
+from renku_data_services.session.models import FrontendVariant
 from renku_data_services.ssh_proxy.model import SshSessionData
 from renku_data_services.users.core import fingerprint_ssh_public_key
 from renku_data_services.users.db import SSHKeyRepository
@@ -40,26 +43,11 @@ class SSHSessionAuthorize:
 
         kind, id_ = user_or_cluster
         if kind == "cluster":
+            logger.debug(f"Check cluster access for session {session_id}")
             return await self._check_session_exists(session_id)
         else:
+            logger.debug(f"Check user access for session {session_id}")
             return await self._check_user_access(str(id_), session_id)
-
-    async def authorize_remote_cluster_access(self, public_key: str, session_id: str) -> SshSessionData:
-        """Authorize a session name coming from a remote cluster."""
-
-        fp = fingerprint_ssh_public_key(public_key)
-        if fp is None:
-            logger.warning(f"Invalid public key from remote cluster, fingerprint could not be derived: {public_key}")
-            raise errors.MissingResourceError(message="public key is invalid")
-
-        cluster = await self.__cluster_repo.find_by_fingerprint(fp)
-        if cluster is None:
-            logger.debug(f"No cluster found for fingerprint: {fp}")
-            raise errors.MissingResourceError(
-                message="The session you are trying to access does not exist  or you are not authorized to access it."
-            )
-
-        return await self._check_session_exists(session_id)
 
     async def _check_session_exists(self, session_id: str) -> SshSessionData:
         session_filter = K8sObjectFilter(gvk=AMALTHEA_SESSION_GVK, name=session_id)
@@ -71,9 +59,19 @@ class SSHSessionAuthorize:
                 message="The session you are trying to access does not exist  or you are not authorized to access it."
             )
 
+        self._check_session_is_ssh(session_id, sessions[0])
+
         # For the remote cluster, we just return "default settings" as it already knows
         # how to connect to its own sessions.
         return SshSessionData.default(session_id)
+
+    def _check_session_is_ssh(self, id: str, session: K8sObject) -> None:
+        """Check whether the session as ssh frontend enabled."""
+        frontend_variant_label = "renku.io/frontend-variant"
+        variant = cast(str, session.manifest.get("metadata", {}).get("labels", {}).get(frontend_variant_label))
+        if variant != FrontendVariant.ssh.value:
+            logger.debug(f"Session {id} has no ssh frontend")
+            raise errors.ValidationError(message=f"The session {id} is has no ssh frontend.")
 
     async def authorize_session(self, public_key: str, session_id: str) -> SshSessionData:
         """Authorize access to a specific session by a specific user identified by `public_key`."""
@@ -93,6 +91,8 @@ class SSHSessionAuthorize:
         logger.debug(f"Found sessions: {len(sessions)}")
         if not sessions:
             raise errors.MissingResourceError(message="The session does not exist or is not accessible.")
+
+        self._check_session_is_ssh(session_id, sessions[0])
 
         logger.debug(f"Returning data for {sessions[0]}")
         return await self.__session_data(sessions[0], session_id)
