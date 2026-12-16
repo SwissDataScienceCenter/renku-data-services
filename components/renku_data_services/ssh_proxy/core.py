@@ -23,26 +23,53 @@ class SSHSessionAuthorize:
         self.__k8s_client = k8s_client
         self.__cluster_repo = cluster_repo
 
+    async def authorize_session_or_remote_cluster_access(self, public_key: str, session_id: str) -> SshSessionData:
+        """Authorizes a session name coming from a remote cluster or a specific user acces to the given session."""
+
+        fp = fingerprint_ssh_public_key(public_key)
+        if fp is None:
+            logger.warning(f"No fingerprint could be derived from public key: {public_key}")
+            raise errors.MissingResourceError(message="public key is invalid")
+
+        user_or_cluster = await self.__ssh_key_repo.get_user_or_cluster_by_fingerprint(fp)
+        if user_or_cluster is None:
+            logger.debug(f"No cluster or user found for pubkey: {fp}")
+            raise errors.MissingResourceError(
+                message="The session you are trying to access does not exist  or you are not authorized to access it."
+            )
+
+        kind, id_ = user_or_cluster
+        if kind == "cluster":
+            return await self._check_session_exists(session_id)
+        else:
+            return await self._check_user_access(str(id_), session_id)
+
     async def authorize_remote_cluster_access(self, public_key: str, session_id: str) -> SshSessionData:
         """Authorize a session name coming from a remote cluster."""
 
         fp = fingerprint_ssh_public_key(public_key)
         if fp is None:
             logger.warning(f"Invalid public key from remote cluster, fingerprint could not be derived: {public_key}")
-            raise errors.MissingResourceError()
+            raise errors.MissingResourceError(message="public key is invalid")
 
         cluster = await self.__cluster_repo.find_by_fingerprint(fp)
         if cluster is None:
             logger.debug(f"No cluster found for fingerprint: {fp}")
-            raise errors.MissingResourceError()
-        logger.debug(f"Found cluster by pub key {fp}: {cluster.id}")
+            raise errors.MissingResourceError(
+                message="The session you are trying to access does not exist  or you are not authorized to access it."
+            )
 
+        return await self._check_session_exists(session_id)
+
+    async def _check_session_exists(self, session_id: str) -> SshSessionData:
         session_filter = K8sObjectFilter(gvk=AMALTHEA_SESSION_GVK, name=session_id)
         logger.debug(f"Search sessions: {session_filter}")
         sessions = [obj async for obj in self.__k8s_client.list(session_filter)]
         logger.debug(f"Found sessions: {len(sessions)}")
         if not sessions:
-            raise errors.MissingResourceError()
+            raise errors.MissingResourceError(
+                message="The session you are trying to access does not exist  or you are not authorized to access it."
+            )
 
         # For the remote cluster, we just return "default settings" as it already knows
         # how to connect to its own sessions.
@@ -57,7 +84,9 @@ class SSHSessionAuthorize:
         if user_id is None:
             # NOTE: malformed and unknown keys are both a plain "no", so the proxy has one failure branch.
             raise errors.MissingResourceError(message="No registered SSH key matches the provided key.")
+        return await self._check_user_access(user_id, session_id)
 
+    async def _check_user_access(self, user_id: str, session_id: str) -> SshSessionData:
         session_filter = K8sObjectFilter(gvk=AMALTHEA_SESSION_GVK, name=session_id, user_id=user_id)
         logger.debug(f"Search sessions: {session_filter}")
         sessions = [obj async for obj in self.__k8s_client.list(session_filter)]

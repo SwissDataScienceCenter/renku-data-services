@@ -45,6 +45,10 @@ class KubeConfig:
             context=self._current_context_name,
         )
 
+    def get_namespace(self) -> str | None:
+        """Return the namespace."""
+        return self._ns
+
     def _async_api(self) -> Awaitable[kr8s.asyncio.Api]:
         """Create an async api client from sync code.
 

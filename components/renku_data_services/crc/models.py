@@ -528,9 +528,16 @@ class UnsavedResourcePool:
     name: str
     classes: list[UnsavedResourceClass]
     quota: UnsavedQuota | None = None
+
     idle_threshold: int | None = None
+    """How long (in seconds) the session is idle for before it is hibernated."""
+
     hibernation_threshold: int | None = None
+    """How long (in seconds) the session is hibernated for before it is fully removed."""
+
     hibernation_warning_period: int | None = None
+    """How long (in seconds) before the session is hibernated for idleness we warn the user about it."""
+
     default: bool = False
     public: bool = False
     remote: RemoteConfigurationFirecrest | RemoteConfigurationRunai | None = None
@@ -550,9 +557,16 @@ class ResourcePool:
     classes: list[ResourceClass]
     quota: Quota | None = None
     id: int
+
     idle_threshold: int | None = None
+    """How long (in seconds) the session is idle for before it is hibernated."""
+
     hibernation_threshold: int | None = None
+    """How long (in seconds) the session is hibernated for before it is fully removed."""
+
     hibernation_warning_period: int | None = None
+    """How long (in seconds) before the session is hibernated for idleness we warn the user about it."""
+
     default: bool = False
     public: bool = False
     remote: RemoteConfigurationFirecrest | RemoteConfigurationRunai | None = None
@@ -772,6 +786,10 @@ class SshKeyPair:
 
     public_part: str
     private_part: str
+
+    def public_key_fingerprint(self) -> str | None:
+        """Returnt the fingerprint (sha256) of the public key."""
+        return fingerprint_ssh_public_key(self.public_part)
 
 
 @dataclass(frozen=True, eq=True, kw_only=True)
