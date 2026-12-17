@@ -99,13 +99,15 @@ def create_app() -> Sanic:
                     return None
             return event
 
-        def traces_sampler(ctx: "sentry_sdk._types.SamplingContext") -> float | int | bool:
+        def traces_sampler(ctx: "sentry_sdk._types.SamplingContext") -> float:
             # Use the parent sampling decision if we have an incoming trace.
             parent_sampling_decision = ctx["parent_sampled"]
             if parent_sampling_decision is not None:
                 return float(parent_sampling_decision)
 
-            logger.info(f"sampling context: {ctx}")
+            # Do not sample "GET /readyz" requests
+            if ctx.get("transaction_context", {}).get("name") == "/readyz":
+                return float(0)
 
             return dependency_manager.config.sentry.sample_rate
 
