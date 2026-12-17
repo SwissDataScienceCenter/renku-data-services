@@ -4,17 +4,9 @@ from difflib import unified_diff
 from pathlib import Path
 from typing import Any
 
-import pytest
 from deepmerge import Merger
 from deepmerge.strategy.dict import DictStrategies
-from sanic_testing.testing import SanicASGITestClient
 from yaml import safe_dump, safe_load
-
-
-@pytest.mark.asyncio
-async def test_smoke(sanic_client: SanicASGITestClient) -> None:
-    _, res = await sanic_client.get("/api/data/version")
-    assert res.status_code == 200
 
 
 def test_apispec_conflicts() -> None:

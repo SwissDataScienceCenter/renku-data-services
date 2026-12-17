@@ -1,0 +1,59 @@
+# serializer version: 1
+# name: test_get_apispec
+  dict_keys(['openapi', 'info', 'servers', 'paths', 'components', 'security'])
+# ---
+# name: test_get_apispec.1
+  dict({
+    'description': '''
+      This service is the main backend for Renku. It provides information about users, projects,
+      cloud storage, access to compute resources and many other things.
+  
+    ''',
+    'title': 'Renku Data Services API',
+    'version': 'latest',
+  })
+# ---
+# name: test_get_apispec.2
+  list([
+    dict({
+      'url': '/api/data',
+    }),
+  ])
+# ---
+# name: test_get_apispec.3
+  list([
+    dict({
+      'bearer': list([
+      ]),
+    }),
+    dict({
+      'oidc': list([
+        'openid',
+      ]),
+    }),
+  ])
+# ---
+# name: test_get_apispec_v1
+  dict_keys(['openapi', 'info', 'servers', 'paths', 'components'])
+# ---
+# name: test_get_apispec_v1.1
+  dict({
+    'description': '''
+      Service that allows creating, updating, deleting, and managing Renku native projects.
+      All errors have the same format as the schema called ErrorResponse.
+  
+    ''',
+    'title': 'Renku Data Services API',
+    'version': 'v1',
+  })
+# ---
+# name: test_get_apispec_v1.2
+  list([
+    dict({
+      'url': '/api/data',
+    }),
+  ])
+# ---
+# name: test_get_apispec_v1.3
+  None
+# ---
