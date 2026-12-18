@@ -9,9 +9,9 @@ from renku_data_services.crc.remote_cluster import auth_key_secret_name
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER
 from renku_data_services.k8s.models import K8sObject, K8sObjectFilter
 from renku_data_services.notebooks.constants import AMALTHEA_SESSION_GVK
+from renku_data_services.notebooks.models import SshSessionData
 from renku_data_services.resource_usage.core import K8sClient
 from renku_data_services.session.models import FrontendVariant
-from renku_data_services.ssh_proxy.model import SshSessionData
 from renku_data_services.users.core import fingerprint_ssh_public_key
 from renku_data_services.users.db import SSHKeyRepository
 
