@@ -66,6 +66,7 @@ from renku_data_services.notebooks.api.classes.data_service import GitProviderHe
 from renku_data_services.notebooks.constants import AMALTHEA_SESSION_GVK, JUPYTER_SESSION_GVK
 from renku_data_services.notebooks.data_sources import DataSourceRepository
 from renku_data_services.notebooks.image_check import ImageCheckRepository
+from renku_data_services.notebooks.ssh_proxy import SSHSessionAuthorize
 from renku_data_services.notifications.db import NotificationsRepository
 from renku_data_services.persisted_logs.db import (
     AmaltheaSessionPersistedLogsReadRepository,
@@ -91,7 +92,6 @@ from renku_data_services.secrets.db import LowLevelUserSecretsRepo, UserSecretsR
 from renku_data_services.session.constants import BUILD_RUN_GVK, TASK_RUN_GVK
 from renku_data_services.session.db import SessionRepository
 from renku_data_services.session.k8s_client import ShipwrightClient
-from renku_data_services.ssh_proxy.core import SSHSessionAuthorize
 from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.storage.rclone import RCloneValidator
 from renku_data_services.users import models as user_preferences_models

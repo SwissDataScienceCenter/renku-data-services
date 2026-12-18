@@ -38,13 +38,13 @@ from renku_data_services.notebooks.core_sessions import (
 from renku_data_services.notebooks.data_sources import DataSourceRepository
 from renku_data_services.notebooks.image_check import ImageCheckRepository
 from renku_data_services.notebooks.models import SessionType
+from renku_data_services.notebooks.ssh_proxy import SSHSessionAuthorize
 from renku_data_services.project.db import ProjectRepository, ProjectSessionSecretRepository
 from renku_data_services.repositories.db import GitRepositoriesRepository
 from renku_data_services.resource_usage.core import ResourceUsageService
 from renku_data_services.resource_usage.db import ResourceRequestsRepo
 from renku_data_services.session.config import BuildsConfig
 from renku_data_services.session.db import SessionRepository
-from renku_data_services.ssh_proxy.core import SSHSessionAuthorize
 from renku_data_services.storage.db import ProjectStorageV2Repository
 from renku_data_services.users.db import UserRepo
 
