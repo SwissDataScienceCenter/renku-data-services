@@ -1064,6 +1064,11 @@ async def start_session(
     Returns a tuple where the first item is an instance of an Amalthea session
     and the second item is a boolean set to true iff a new session was created.
     """
+    # NOTE: This must be the first check: anonymous users can pick any anonymous id they like, so
+    # nothing should be looked up or created on their behalf when anonymous sessions are disabled.
+    if user.is_anonymous and not nb_config.anonymous_sessions_enabled:
+        raise errors.ForbiddenError(message="Anonymous users cannot start sessions.")
+
     launcher = await session_repo.get_launcher(user=user, launcher_id=launch_request.launcher_id)
     launcher_id = launcher.id
 
