@@ -71,7 +71,9 @@ class SSHSessionAuthorize:
         variant = cast(str, session.manifest.get("metadata", {}).get("labels", {}).get(frontend_variant_label))
         if variant != FrontendVariant.ssh.value:
             logger.debug(f"Session {id} has no ssh frontend")
-            raise errors.ValidationError(message=f"The session {id} is has no ssh frontend.")
+            raise errors.MissingResourceError(
+                message="The session you are trying to access does not exist or you are not authorized to access it."
+            )
 
     async def authorize_session(self, public_key: str, session_id: str) -> SshSessionData:
         """Authorize access to a specific session by a specific user identified by `public_key`."""
