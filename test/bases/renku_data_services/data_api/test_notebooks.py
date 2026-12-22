@@ -312,7 +312,7 @@ async def test_ssh_authorize_denied_when_non_ssh_session(
     _, response = await sanic_client.post(
         URL.format(session_id=session_id), json={"public_key": VALID_KEY}, headers=role_headers
     )
-    assert response.status_code == 422, response.text
+    assert response.status_code == 404, response.text
 
 
 @pytest.mark.asyncio
