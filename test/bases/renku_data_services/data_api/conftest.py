@@ -163,22 +163,6 @@ def regular_user_access_token(regular_user: UserInfo) -> str:
     )
 
 
-@pytest.fixture
-def regular_user_ssh_access_token(regular_user: UserInfo) -> str:
-    return json.dumps(
-        {
-            "is_admin": False,
-            "id": regular_user.id,
-            "name": f"{regular_user.first_name} {regular_user.last_name}",
-            "first_name": regular_user.first_name,
-            "last_name": regular_user.last_name,
-            "roles": ["ssh-proxy"],
-            "email": regular_user.email,
-            "full_name": f"{regular_user.first_name} {regular_user.last_name}",
-        }
-    )
-
-
 @pytest_asyncio.fixture
 async def user_headers(regular_user_access_token: str) -> dict[str, str]:
     """Authentication headers for a normal user."""

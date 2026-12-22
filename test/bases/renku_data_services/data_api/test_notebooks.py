@@ -1,8 +1,9 @@
 """Tests for notebook blueprints."""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Generator
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import PurePosixPath
 from uuid import uuid4
@@ -58,6 +59,71 @@ def pod_name(server_name: str) -> str:
     return f"{server_name}-0"
 
 
+@asynccontextmanager
+async def _with_amalthea_session(
+    renku_image: str,
+    server_name: str,
+    app_manager_instance: DependencyManager,
+    regular_user_api_user: APIUser,
+    create_resource_pool,
+    create_project,
+    create_session_launcher,
+    sanic_client,
+    extra_labels: dict[str, str] | None = None,
+) -> AsyncIterator[AmaltheaSessionV1Alpha1]:
+    """Create an amalthea session for non pod related tests and delete it afterwards."""
+
+    rp = await create_resource_pool(admin=True)
+    assert "classes" in rp
+    assert len(rp["classes"]) >= 2
+    rc = rp["classes"][0]
+    proj = await create_project(sanic_client, "proj1")
+    env = {
+        "environment_kind": "CUSTOM",
+        "name": "Test",
+        "container_image": renku_image,
+        "environment_image_source": "image",
+    }
+    launcher = await create_session_launcher("launcher_name", proj["id"], **{"environment": env})
+    labels = {
+        "renku.io/safe-username": regular_user_api_user.id,
+        "renku.io/userId": regular_user_api_user.id,
+        "renku.io/session-type": "interactive",
+        **(extra_labels or {}),
+    }
+    session = AmaltheaSessionV1Alpha1(
+        metadata=dict(
+            name=server_name,
+            labels=labels,
+            annotations={
+                "renku.io/resource_class_id": str(rc["id"]),
+                "renku.io/project_id": proj["id"],
+                "renku.io/launcher_id": launcher["id"],
+            },
+        ),
+        spec=AmaltheaSessionSpec(
+            session=Session(
+                image=renku_image,
+                resources=Resources(
+                    requests={
+                        "cpu": "100m",
+                        "memory": "1Gi",
+                    }
+                ),
+            ),
+            hibernated=False,
+        ),
+    )
+    k8s_client = app_manager_instance.config.nb_config.k8s_v2_client
+    try:
+        yield await k8s_client.create_session(session, regular_user_api_user)
+    finally:
+        # NOTE: This is used also in tests that check if the server was properly stopped
+        # in this case the server will already be gone when we try to delete it in the cleanup here.
+        with suppress(NotFoundError):
+            await k8s_client.delete_session(server_name, regular_user_api_user.id)
+
+
 @pytest_asyncio.fixture()
 async def amalthea_session(
     renku_image: str,
@@ -72,51 +138,17 @@ async def amalthea_session(
 ) -> AsyncIterator[AmaltheaSessionV1Alpha1]:
     """Fake server for non pod related tests"""
 
-    rp = await create_resource_pool(admin=True)
-    assert "classes" in rp
-    assert len(rp["classes"]) >= 2
-    rc = rp["classes"][0]
-    proj = await create_project(sanic_client, "proj1")
-    env = {
-        "environment_kind": "CUSTOM",
-        "name": "Test",
-        "container_image": renku_image,
-        "environment_image_source": "image",
-    }
-    launcher = await create_session_launcher("launcher_name", proj["id"], **{"environment": env})
-    session = AmaltheaSessionV1Alpha1(
-        metadata=dict(
-            name=server_name,
-            labels={
-                "renku.io/safe-username": regular_user_api_user.id,
-                "renku.io/userId": regular_user_api_user.id,
-                "renku.io/session-type": "interactive",
-            },
-            annotations={
-                "renku.io/resource_class_id": str(rc["id"]),
-                "renku.io/project_id": proj["id"],
-                "renku.io/launcher_id": launcher["id"],
-            },
-        ),
-        spec=AmaltheaSessionSpec(
-            session=Session(
-                image=renku_image,
-                resources=Resources(
-                    requests={
-                        "cpu": "100m",
-                        "memory": "1Gi",
-                    }
-                ),
-            ),
-            hibernated=False,
-        ),
-    )
-    yield await app_manager_instance.config.nb_config.k8s_v2_client.create_session(session, regular_user_api_user)
-
-    # NOTE: This is used also in tests that check if the server was properly stopped
-    # in this case the server will already be gone when we try to delete it in the cleanup here.
-    with suppress(NotFoundError):
-        await app_manager_instance.config.nb_config.k8s_v2_client.delete_session(server_name, regular_user_api_user.id)
+    async with _with_amalthea_session(
+        renku_image,
+        server_name,
+        app_manager_instance,
+        regular_user_api_user,
+        create_resource_pool,
+        create_project,
+        create_session_launcher,
+        sanic_client,
+    ) as session:
+        yield session
 
 
 @pytest_asyncio.fixture()
@@ -131,54 +163,20 @@ async def amalthea_session_ssh(
     create_session_launcher,
     sanic_client,
 ) -> AsyncIterator[AmaltheaSessionV1Alpha1]:
-    """Fake server for non pod related tests"""
+    """Fake server with the ssh frontend for non pod related tests"""
 
-    rp = await create_resource_pool(admin=True)
-    assert "classes" in rp
-    assert len(rp["classes"]) >= 2
-    rc = rp["classes"][0]
-    proj = await create_project(sanic_client, "proj1")
-    env = {
-        "environment_kind": "CUSTOM",
-        "name": "Test",
-        "container_image": renku_image,
-        "environment_image_source": "image",
-    }
-    launcher = await create_session_launcher("launcher_name", proj["id"], **{"environment": env})
-    session = AmaltheaSessionV1Alpha1(
-        metadata=dict(
-            name=server_name,
-            labels={
-                "renku.io/safe-username": regular_user_api_user.id,
-                "renku.io/userId": regular_user_api_user.id,
-                "renku.io/session-type": "interactive",
-                "renku.io/frontend-variant": "ssh",
-            },
-            annotations={
-                "renku.io/resource_class_id": str(rc["id"]),
-                "renku.io/project_id": proj["id"],
-                "renku.io/launcher_id": launcher["id"],
-            },
-        ),
-        spec=AmaltheaSessionSpec(
-            session=Session(
-                image=renku_image,
-                resources=Resources(
-                    requests={
-                        "cpu": "100m",
-                        "memory": "1Gi",
-                    }
-                ),
-            ),
-            hibernated=False,
-        ),
-    )
-    yield await app_manager_instance.config.nb_config.k8s_v2_client.create_session(session, regular_user_api_user)
-
-    # NOTE: This is used also in tests that check if the server was properly stopped
-    # in this case the server will already be gone when we try to delete it in the cleanup here.
-    with suppress(NotFoundError):
-        await app_manager_instance.config.nb_config.k8s_v2_client.delete_session(server_name, regular_user_api_user.id)
+    async with _with_amalthea_session(
+        renku_image,
+        server_name,
+        app_manager_instance,
+        regular_user_api_user,
+        create_resource_pool,
+        create_project,
+        create_session_launcher,
+        sanic_client,
+        extra_labels={"renku.io/frontend-variant": "ssh"},
+    ) as session:
+        yield session
 
 
 @pytest.fixture()
@@ -229,8 +227,10 @@ async def wait_for(sanic_client: SanicASGITestClient, user_headers, server_name:
 
 
 @pytest.fixture
-def role_headers(regular_user_ssh_access_token) -> dict[str, str]:
-    return {"Authorization": f"Bearer {regular_user_ssh_access_token}"}
+def role_headers(regular_user_access_token: str) -> dict[str, str]:
+    """Headers for the regular user with the ssh-proxy role."""
+    token = {**json.loads(regular_user_access_token), "roles": ["ssh-proxy"]}
+    return {"Authorization": f"Bearer {json.dumps(token)}"}
 
 
 # Public throwaway ed25519 key, no personal comment (same vector as test_core.py).
