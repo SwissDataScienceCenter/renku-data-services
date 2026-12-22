@@ -33,6 +33,7 @@ from renku_data_services.notebooks.config.dynamic import (
     _GitConfig,
     _K8sConfig,
     _parse_str_as_bool,
+    _parse_value_as_int,
     _SentryConfig,
     _SessionConfig,
     _UserSecrets,
@@ -148,6 +149,10 @@ class NotebooksConfig:
     session_id_cookie_name: str = "_renku_session"  # NOTE: This cookie name is set and controlled by the gateway
     v1_sessions_enabled: bool = False
     local_cluster_session_service_account: str | None = None
+    per_user_active_session_limit: int | None = None
+    """Limit the total number of sessions or jobs a user can have, None=unlimited, 0=no sessions can be started.
+    Active means sessions that are not hibernated, so running, starting or failing.
+    For jobs we do not consider failed as active because failed jobs do not keep restarting like sessions."""
 
     @classmethod
     def from_env(cls, db_config: DBConfig, authz_config: AuthzConfig, enable_internal_gitlab: bool) -> Self:
@@ -225,6 +230,9 @@ class NotebooksConfig:
             v1_sessions_enabled=v1_sessions_enabled,
             enable_internal_gitlab=enable_internal_gitlab,
             local_cluster_session_service_account=os.environ.get("LOCAL_CLUSTER_SESSION_SERVICE_ACCOUNT"),
+            per_user_active_session_limit=_parse_value_as_int(os.environ["NB_PER_USER_ACTIVE_SESSION_LIMIT"])
+            if os.environ.get("NB_PER_USER_ACTIVE_SESSION_LIMIT") is not None
+            else None,
         )
 
     def local_cluster_settings(self) -> ClusterSettings:
