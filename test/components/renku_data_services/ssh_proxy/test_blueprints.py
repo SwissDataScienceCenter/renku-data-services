@@ -115,7 +115,7 @@ async def test_authorize_owner_allowed_and_other_key_denied(ssh_proxy_client, ap
             namespace="default",
             cluster=DEFAULT_K8S_CLUSTER,
             gvk=AMALTHEA_SESSION_GVK,
-            manifest=Box({"metadata": {"name": SESSION_ID}}),
+            manifest=Box({"metadata": {"name": SESSION_ID, "labels": {"renku.io/frontend-variant": "ssh"}}}),
             user_id=owner.id,
         )
     )
