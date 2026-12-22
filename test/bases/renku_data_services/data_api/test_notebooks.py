@@ -273,7 +273,8 @@ async def test_ssh_authorize_missing_body_is_422(sanic_client, role_headers):
     assert response.status_code == 422
 
 
-# requires `make k3d_cluster`
+@pytest.mark.xdist_group("sessions")  # Needs to run on the same worker as the rest of the sessions tests
+@pytest.mark.sessions
 @pytest.mark.asyncio
 async def test_ssh_authorize_owner_allowed_and_other_key_denied(
     sanic_client, app_manager_instance, role_headers, regular_user_api_user, amalthea_session_ssh
@@ -297,6 +298,8 @@ async def test_ssh_authorize_owner_allowed_and_other_key_denied(
     assert response.status_code == 404
 
 
+@pytest.mark.xdist_group("sessions")  # Needs to run on the same worker as the rest of the sessions tests
+@pytest.mark.sessions
 @pytest.mark.asyncio
 async def test_ssh_authorize_denied_when_non_ssh_session(
     sanic_client, app_manager_instance, role_headers, regular_user_api_user, amalthea_session
