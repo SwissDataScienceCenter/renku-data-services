@@ -1073,16 +1073,16 @@ async def start_session(
 
         def _session_is_active(session: AmaltheaSessionV1Alpha1) -> bool:
             """Jobs are not active when failed - they will not try to restart, they just run once."""
-            if SessionType.from_amalthea(session.spec.sessionType) == SessionType.non_interactive:
-                return session.status.state in [State.Running, State.RunningDegraded, State.NotReady]
-            else:
-                return session.status.state in [State.Running, State.RunningDegraded, State.NotReady, State.Failed]
+            active_states = [State.Running, State.RunningDegraded, State.NotReady]
+            if SessionType.from_amalthea(session.spec.sessionType) != SessionType.non_interactive:
+                active_states.append(State.Failed)
+            return session.status.state in active_states
 
         active_sessions = filter(
             _session_is_active,
             await nb_config.k8s_v2_client.list_sessions(safe_username=user.id, session_type=None),
         )
-        if len(list(active_sessions)) > nb_config.per_user_active_session_limit:
+        if len(list(active_sessions)) >= nb_config.per_user_active_session_limit:
             raise errors.ForbiddenError(
                 message="You have reached the limit for the number of active sessions a user can have.",
                 detail=(
