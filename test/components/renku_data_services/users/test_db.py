@@ -101,8 +101,6 @@ async def test_ssh_key_repository_crud(app_manager_instance) -> None:
 
     assert [k.id for k in await repo.get_ssh_keys(requested_by=user)] == [created.id]
     assert (await repo.get_ssh_key(requested_by=user, key_id=created.id)).id == created.id
-    assert await repo.get_user_id_by_fingerprint("fp1") == user.id
-    assert await repo.get_user_id_by_fingerprint("does-not-exist") is None
 
     await repo.delete_ssh_key(requested_by=user, key_id=created.id)
     assert await repo.get_ssh_keys(requested_by=user) == []

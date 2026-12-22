@@ -75,17 +75,6 @@ class SSHSessionAuthorize:
                 message="The session you are trying to access does not exist or you are not authorized to access it."
             )
 
-    async def authorize_session(self, public_key: str, session_id: str) -> SshSessionData:
-        """Authorize access to a specific session by a specific user identified by `public_key`."""
-        fingerprint = fingerprint_ssh_public_key(public_key)
-        logger.debug(f"Authorize public key for ssh access: {fingerprint}")
-        user_id = await self.__ssh_key_repo.get_user_id_by_fingerprint(fingerprint) if fingerprint else None
-        logger.debug(f"Found user for public key: {user_id}")
-        if user_id is None:
-            # NOTE: malformed and unknown keys are both a plain "no", so the proxy has one failure branch.
-            raise errors.MissingResourceError(message="No registered SSH key matches the provided key.")
-        return await self._check_user_access(user_id, session_id)
-
     async def _check_user_access(self, user_id: str, session_id: str) -> SshSessionData:
         session_filter = K8sObjectFilter(gvk=AMALTHEA_SESSION_GVK, name=session_id, user_id=user_id)
         logger.debug(f"Search sessions: {session_filter}")

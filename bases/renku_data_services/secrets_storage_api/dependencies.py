@@ -21,7 +21,6 @@ from renku_data_services.notebooks.constants import AMALTHEA_SESSION_GVK
 from renku_data_services.resource_usage.core import K8sClient
 from renku_data_services.secrets.db import LowLevelUserSecretsRepo
 from renku_data_services.secrets_storage_api.config import Config
-from renku_data_services.users.db import SSHKeyRepository
 
 
 @dataclass
@@ -31,7 +30,6 @@ class DependencyManager:
     authenticator: base_models.Authenticator
     config: Config
     secret_client: SecretClient
-    ssh_key_repo: SSHKeyRepository
     k8s_db_cache: K8sDbCache
     k8s_client: K8sClient
     cluster_repo: ClusterRepository
@@ -73,13 +71,10 @@ class DependencyManager:
             assert config.keycloak is not None
             authenticator = KeycloakAuthenticator.new(config.keycloak)
 
-        ssh_key_repo = SSHKeyRepository(session_maker=config.db.async_session_maker)
-
         return cls(
             config=config,
             authenticator=authenticator,
             secret_client=secret_client,
-            ssh_key_repo=ssh_key_repo,
             k8s_db_cache=k8s_db_cache,
             k8s_client=client,
             cluster_repo=cluster_repo,
