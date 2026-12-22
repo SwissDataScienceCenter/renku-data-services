@@ -1061,6 +1061,28 @@ async def start_session(
     if user.is_anonymous and not nb_config.anonymous_sessions_enabled:
         raise errors.ForbiddenError(message="Anonymous users cannot start sessions.")
 
+    if nb_config.per_user_active_session_limit is not None:
+
+        def _session_is_active(session: AmaltheaSessionV1Alpha1) -> bool:
+            """Jobs are not active when failed - they will not try to restart, they just run once."""
+            active_states = [State.Running, State.RunningDegraded, State.NotReady]
+            if SessionType.from_amalthea(session.spec.sessionType) != SessionType.non_interactive:
+                active_states.append(State.Failed)
+            return session.status.state in active_states
+
+        active_sessions = filter(
+            _session_is_active,
+            await nb_config.k8s_v2_client.list_sessions(safe_username=user.id, session_type=None),
+        )
+        if len(list(active_sessions)) >= nb_config.per_user_active_session_limit:
+            raise errors.ForbiddenError(
+                message="You have reached the limit for the number of active sessions a user can have.",
+                detail=(
+                    "You can contact a Renku administrator if you want the limit to be raised or removed. "
+                    "Any session that is not hibernated or job that is not succeded or failed is considered active."
+                ),
+            )
+
     launcher = await session_repo.get_launcher(user=user, launcher_id=launch_request.launcher_id)
     launcher_id = launcher.id
 
