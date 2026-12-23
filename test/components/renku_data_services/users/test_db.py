@@ -1,7 +1,7 @@
 """Tests for database users."""
 
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterable, AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import cast
 
@@ -15,11 +15,17 @@ from renku_data_services.crc.models import ClusterSettings, SessionProtocol, Ssh
 from renku_data_services.crc.remote_cluster import RemoteClusterSshSetup
 from renku_data_services.data_api.dependencies import DependencyManager
 from renku_data_services.errors import errors
-from renku_data_services.k8s.db import K8sDbCache
+from renku_data_services.k8s.models import (
+    DeletePropagationPolicy,
+    K8sObject,
+    K8sObjectFilter,
+    K8sObjectMeta,
+    K8sPatches,
+)
 from renku_data_services.migrations.core import run_migrations_for_app
+from renku_data_services.resource_usage.core import K8sClient
 from renku_data_services.users.db import DbUsernameResolver, SSHKeyRepository, UserRepo
 from renku_data_services.users.models import UnsavedSSHKey, UserInfo
-from test.components.renku_data_services.ssh_proxy.test_blueprints import CacheOnlyK8sClient
 
 
 @dataclass
@@ -28,6 +34,28 @@ class UsernameResolver(DbUsernameResolver):
 
     def make_session(self) -> AsyncSession:
         return self.session_maker()
+
+
+class DummyK8sClient(K8sClient):
+    async def create(self, obj: K8sObject, refresh: bool) -> K8sObject:
+        return obj
+
+    async def patch(self, meta: K8sObjectMeta, patch: K8sPatches) -> K8sObject:
+        raise NotImplementedError()
+
+    async def delete(
+        self, meta: K8sObjectMeta, propagation_policy: DeletePropagationPolicy = DeletePropagationPolicy.foreground
+    ) -> None:
+        raise NotImplementedError()
+
+    async def get(self, meta: K8sObjectMeta) -> K8sObject | None:
+        raise NotImplementedError()
+
+    def list(self, _filter: K8sObjectFilter) -> AsyncIterable[K8sObject]:
+        raise NotImplementedError()
+
+    async def logs(self, meta: K8sObjectMeta, max_log_lines: int | None = None) -> dict[str, AsyncIterator[str]]:
+        raise NotImplementedError()
 
 
 def _username(info: UserInfo) -> str:
@@ -73,8 +101,6 @@ async def test_ssh_key_repository_crud(app_manager_instance) -> None:
 
     assert [k.id for k in await repo.get_ssh_keys(requested_by=user)] == [created.id]
     assert (await repo.get_ssh_key(requested_by=user, key_id=created.id)).id == created.id
-    assert await repo.get_user_id_by_fingerprint("fp1") == user.id
-    assert await repo.get_user_id_by_fingerprint("does-not-exist") is None
 
     await repo.delete_ssh_key(requested_by=user, key_id=created.id)
     assert await repo.get_ssh_keys(requested_by=user) == []
@@ -117,8 +143,7 @@ async def test_get_user_or_cluster_by_fingerprint(
     user_a = await app_manager_instance.kc_user_repo.get_or_create_user(admin_user, admin_user.id or "")
     assert user_a is not None
     ssh_repo = SSHKeyRepository(app_manager_instance.config.db.async_session_maker)
-    db_cache = K8sDbCache(app_manager_instance.config.db.async_session_maker)
-    remote_ssh_setup = RemoteClusterSshSetup(CacheOnlyK8sClient(db_cache), "renku-test")
+    remote_ssh_setup = RemoteClusterSshSetup(DummyK8sClient(), "renku-test")
     cluster_repo = ClusterRepository(app_manager_instance.config.db.async_session_maker, remote_ssh_setup)
 
     cluster_a = ClusterSettings(

@@ -1,8 +1,9 @@
 """Tests for notebook blueprints."""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Generator
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import PurePosixPath
 from uuid import uuid4
@@ -25,6 +26,8 @@ from renku_data_services.notebooks.crs import (
     Type,
 )
 from renku_data_services.session.models import Environment, EnvironmentImageSource, EnvironmentKind, Member
+from renku_data_services.users.core import validate_unsaved_ssh_key
+from renku_data_services.users.db import SSHKeyRepository
 
 
 @pytest.fixture
@@ -56,19 +59,19 @@ def pod_name(server_name: str) -> str:
     return f"{server_name}-0"
 
 
-@pytest_asyncio.fixture()
-async def amalthea_session(
+@asynccontextmanager
+async def _with_amalthea_session(
     renku_image: str,
     server_name: str,
-    notebooks_fixtures,
     app_manager_instance: DependencyManager,
     regular_user_api_user: APIUser,
     create_resource_pool,
     create_project,
     create_session_launcher,
     sanic_client,
+    extra_labels: dict[str, str] | None = None,
 ) -> AsyncIterator[AmaltheaSessionV1Alpha1]:
-    """Fake server for non pod related tests"""
+    """Create an amalthea session for non pod related tests and delete it afterwards."""
 
     rp = await create_resource_pool(admin=True)
     assert "classes" in rp
@@ -82,14 +85,16 @@ async def amalthea_session(
         "environment_image_source": "image",
     }
     launcher = await create_session_launcher("launcher_name", proj["id"], **{"environment": env})
+    labels = {
+        "renku.io/safe-username": regular_user_api_user.id,
+        "renku.io/userId": regular_user_api_user.id,
+        "renku.io/session-type": "interactive",
+        **(extra_labels or {}),
+    }
     session = AmaltheaSessionV1Alpha1(
         metadata=dict(
             name=server_name,
-            labels={
-                "renku.io/safe-username": regular_user_api_user.id,
-                "renku.io/userId": regular_user_api_user.id,
-                "renku.io/session-type": "interactive",
-            },
+            labels=labels,
             annotations={
                 "renku.io/resource_class_id": str(rc["id"]),
                 "renku.io/project_id": proj["id"],
@@ -109,12 +114,69 @@ async def amalthea_session(
             hibernated=False,
         ),
     )
-    yield await app_manager_instance.config.nb_config.k8s_v2_client.create_session(session, regular_user_api_user)
+    k8s_client = app_manager_instance.config.nb_config.k8s_v2_client
+    try:
+        yield await k8s_client.create_session(session, regular_user_api_user)
+    finally:
+        # NOTE: This is used also in tests that check if the server was properly stopped
+        # in this case the server will already be gone when we try to delete it in the cleanup here.
+        with suppress(NotFoundError):
+            await k8s_client.delete_session(server_name, regular_user_api_user.id)
 
-    # NOTE: This is used also in tests that check if the server was properly stopped
-    # in this case the server will already be gone when we try to delete it in the cleanup here.
-    with suppress(NotFoundError):
-        await app_manager_instance.config.nb_config.k8s_v2_client.delete_session(server_name, regular_user_api_user.id)
+
+@pytest_asyncio.fixture()
+async def amalthea_session(
+    renku_image: str,
+    server_name: str,
+    notebooks_fixtures,
+    app_manager_instance: DependencyManager,
+    regular_user_api_user: APIUser,
+    create_resource_pool,
+    create_project,
+    create_session_launcher,
+    sanic_client,
+) -> AsyncIterator[AmaltheaSessionV1Alpha1]:
+    """Fake server for non pod related tests"""
+
+    async with _with_amalthea_session(
+        renku_image,
+        server_name,
+        app_manager_instance,
+        regular_user_api_user,
+        create_resource_pool,
+        create_project,
+        create_session_launcher,
+        sanic_client,
+    ) as session:
+        yield session
+
+
+@pytest_asyncio.fixture()
+async def amalthea_session_ssh(
+    renku_image: str,
+    server_name: str,
+    notebooks_fixtures,
+    app_manager_instance: DependencyManager,
+    regular_user_api_user: APIUser,
+    create_resource_pool,
+    create_project,
+    create_session_launcher,
+    sanic_client,
+) -> AsyncIterator[AmaltheaSessionV1Alpha1]:
+    """Fake server with the ssh frontend for non pod related tests"""
+
+    async with _with_amalthea_session(
+        renku_image,
+        server_name,
+        app_manager_instance,
+        regular_user_api_user,
+        create_resource_pool,
+        create_project,
+        create_session_launcher,
+        sanic_client,
+        extra_labels={"renku.io/frontend-variant": "ssh"},
+    ) as session:
+        yield session
 
 
 @pytest.fixture()
@@ -162,6 +224,95 @@ async def wait_for(sanic_client: SanicASGITestClient, user_headers, server_name:
         f"Timeout reached while waiting for {server_name} to be ready."
         f" res {res.json if res is not None else None}, waited {waited} seconds"
     )
+
+
+@pytest.fixture
+def role_headers(regular_user_access_token: str) -> dict[str, str]:
+    """Headers for the regular user with the ssh-proxy role."""
+    token = {**json.loads(regular_user_access_token), "roles": ["ssh-proxy"]}
+    return {"Authorization": f"Bearer {json.dumps(token)}"}
+
+
+# Public throwaway ed25519 key, no personal comment (same vector as test_core.py).
+VALID_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPXhsNCQyI4HlAkaUIujCoGv3isiGoDR/MpS2yKlMfPY"
+OTHER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDifferentKeyAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+URL = "/api/data/sessions/{session_id}/authorize"
+
+
+@pytest.mark.asyncio
+async def test_ssh_authorize_without_ssh_role_is_403(sanic_client):
+    _, response = await sanic_client.post(URL.format(session_id="missing"), json={"public_key": VALID_KEY})
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_ssh_authorize_unknown_key_is_404(sanic_client, role_headers):
+    _, response = await sanic_client.post(
+        URL.format(session_id="missing"), json={"public_key": VALID_KEY}, headers=role_headers
+    )
+    assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_ssh_authorize_malformed_key_is_404(sanic_client, role_headers):
+    _, response = await sanic_client.post(
+        URL.format(session_id="missing"), json={"public_key": "not a key"}, headers=role_headers
+    )
+    assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_ssh_authorize_missing_public_key_is_422(sanic_client, role_headers):
+    _, response = await sanic_client.post(URL.format(session_id="missing"), json={}, headers=role_headers)
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_ssh_authorize_missing_body_is_422(sanic_client, role_headers):
+    _, response = await sanic_client.post(URL.format(session_id="missing"), headers=role_headers)
+    assert response.status_code == 422
+
+
+# @pytest.mark.xdist_group("sessions")  # Needs to run on the same worker as the rest of the sessions tests
+# @pytest.mark.sessions
+@pytest.mark.asyncio
+async def test_ssh_authorize_owner_allowed_and_other_key_denied(
+    sanic_client, app_manager_instance, role_headers, regular_user_api_user, amalthea_session_ssh
+):
+    repo = SSHKeyRepository(app_manager_instance.config.db.async_session_maker)
+    await repo.insert_ssh_key(requested_by=regular_user_api_user, ssh_key=validate_unsaved_ssh_key(VALID_KEY, None))
+
+    session_id = amalthea_session_ssh.metadata.name
+    # the key's owner may open it
+    _, response = await sanic_client.post(
+        URL.format(session_id=session_id), json={"public_key": VALID_KEY}, headers=role_headers
+    )
+    assert response.status_code == 200, response.text
+    # # local session: the proxy connects to the session service directly
+    assert response.json == {"target_host": session_id, "target_port": 80, "target_user": "renku"}
+
+    # an unregistered key is denied on the same existing session
+    _, response = await sanic_client.post(
+        URL.format(session_id=session_id), json={"public_key": OTHER_KEY}, headers=role_headers
+    )
+    assert response.status_code == 404
+
+
+# @pytest.mark.xdist_group("sessions")  # Needs to run on the same worker as the rest of the sessions tests
+# @pytest.mark.sessions
+@pytest.mark.asyncio
+async def test_ssh_authorize_denied_when_non_ssh_session(
+    sanic_client, app_manager_instance, role_headers, regular_user_api_user, amalthea_session
+):
+    repo = SSHKeyRepository(app_manager_instance.config.db.async_session_maker)
+    await repo.insert_ssh_key(requested_by=regular_user_api_user, ssh_key=validate_unsaved_ssh_key(VALID_KEY, None))
+
+    session_id = amalthea_session.metadata.name
+    # using correct owner key, but session has no ssh frontend
+    _, response = await sanic_client.post(
+        URL.format(session_id=session_id), json={"public_key": VALID_KEY}, headers=role_headers
+    )
+    assert response.status_code == 404, response.text
 
 
 @pytest.mark.asyncio

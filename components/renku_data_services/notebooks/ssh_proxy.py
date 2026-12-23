@@ -9,9 +9,9 @@ from renku_data_services.crc.remote_cluster import auth_key_secret_name
 from renku_data_services.k8s.constants import DEFAULT_K8S_CLUSTER
 from renku_data_services.k8s.models import K8sObject, K8sObjectFilter
 from renku_data_services.notebooks.constants import AMALTHEA_SESSION_GVK
+from renku_data_services.notebooks.models import SshSessionData
 from renku_data_services.resource_usage.core import K8sClient
 from renku_data_services.session.models import FrontendVariant
-from renku_data_services.ssh_proxy.model import SshSessionData
 from renku_data_services.users.core import fingerprint_ssh_public_key
 from renku_data_services.users.db import SSHKeyRepository
 
@@ -74,17 +74,6 @@ class SSHSessionAuthorize:
             raise errors.MissingResourceError(
                 message="The session you are trying to access does not exist or you are not authorized to access it."
             )
-
-    async def authorize_session(self, public_key: str, session_id: str) -> SshSessionData:
-        """Authorize access to a specific session by a specific user identified by `public_key`."""
-        fingerprint = fingerprint_ssh_public_key(public_key)
-        logger.debug(f"Authorize public key for ssh access: {fingerprint}")
-        user_id = await self.__ssh_key_repo.get_user_id_by_fingerprint(fingerprint) if fingerprint else None
-        logger.debug(f"Found user for public key: {user_id}")
-        if user_id is None:
-            # NOTE: malformed and unknown keys are both a plain "no", so the proxy has one failure branch.
-            raise errors.MissingResourceError(message="No registered SSH key matches the provided key.")
-        return await self._check_user_access(user_id, session_id)
 
     async def _check_user_access(self, user_id: str, session_id: str) -> SshSessionData:
         session_filter = K8sObjectFilter(gvk=AMALTHEA_SESSION_GVK, name=session_id, user_id=user_id)
