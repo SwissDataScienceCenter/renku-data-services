@@ -618,18 +618,13 @@ def _get_interactive_culling(
         case False, int():
             hibernation_threshold = timedelta(seconds=resource_pool.hibernation_threshold)
         case False, None:
-            hibernation_threshold = timedelta(seconds=nb_config.sessions.culling.registered.hibernated_seconds)
+            hibernation_threshold = None
 
-    idle_duration: timedelta | None = None
     # NOTE: A value of zero on the resource_pool idle threshold
     # is interpreted by Amalthea as "never automatically hibernate for idleness"
-    match (user.is_anonymous, resource_pool.idle_threshold):
-        case True, None:
-            idle_duration = timedelta(seconds=nb_config.sessions.culling.anonymous.idle_seconds)
-        case _, int():
-            idle_duration = timedelta(seconds=resource_pool.idle_threshold)
-        case False, None:
-            idle_duration = timedelta(seconds=nb_config.sessions.culling.registered.idle_seconds)
+    idle_duration = (
+        timedelta(seconds=resource_pool.idle_threshold) if resource_pool.idle_threshold is not None else None
+    )
 
     return Culling(
         maxAge=timedelta(seconds=nb_config.sessions.culling.registered.max_age_seconds),
