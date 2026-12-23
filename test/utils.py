@@ -499,6 +499,7 @@ class TestDependencyManager(DependencyManager):
 
     def __post_init__(self) -> None:
         self.spec = self.load_apispec()
+        self.spec_v1 = self.load_apispec_v1()
 
 
 class SanicReusableASGITestClient(SanicASGITestClient):
